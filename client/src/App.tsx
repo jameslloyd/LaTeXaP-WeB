@@ -100,18 +100,30 @@ function StudioWorkspace({
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const skipNextFocusRestoreRef = useRef<boolean>(false);
 
   const captureFocusTrigger = () => {
+    skipNextFocusRestoreRef.current = false;
     if (document.activeElement instanceof HTMLElement) {
       lastTriggerRef.current = document.activeElement;
     }
   };
 
   const restoreFocusTrigger = () => {
+    if (skipNextFocusRestoreRef.current) {
+      skipNextFocusRestoreRef.current = false;
+      return;
+    }
     requestAnimationFrame(() => {
       lastTriggerRef.current?.focus();
     });
   };
+
+  const ensureTexBufferActive = useCallback(() => {
+    if (store.activeFilePath.toLowerCase().endsWith('.bib')) {
+      store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
+    }
+  }, [store]);
 
   useEffect(() => {
     const onResize = () => {
@@ -470,14 +482,17 @@ function StudioWorkspace({
         }}
         onOpenRawBibInEditor={handleOpenRawBib}
         onInsertCitation={(entry, style, locator) => {
-          store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
+          ensureTexBufferActive();
           store.insertFormattedCitation(entry, style, locator);
         }}
         onOpenPaperWizard={() => {
           captureFocusTrigger();
           setWizardState({ open: true });
         }}
-        onInsertSnippet={store.insertTextAtCaret}
+        onInsertSnippet={(text, backtrackOffset) => {
+          ensureTexBufferActive();
+          store.insertTextAtCaret(text, backtrackOffset);
+        }}
         onOpenFontManager={() => {
           captureFocusTrigger();
           setFontManagerOpen(true);
@@ -583,10 +598,13 @@ function StudioWorkspace({
               onDeleteBibEntry={store.deleteBibEntry}
               onOpenRawBibInEditor={handleOpenRawBib}
               onInsertCitation={(entry, style, locator) => {
-                store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
+                ensureTexBufferActive();
                 store.insertFormattedCitation(entry, style, locator);
               }}
-              onInsertText={store.insertTextAtCaret}
+              onInsertText={(text, backtrackOffset) => {
+                ensureTexBufferActive();
+                store.insertTextAtCaret(text, backtrackOffset);
+              }}
               onApplyTemplate={store.applyTemplate}
               onOpenWizard={(tplId) => {
                 captureFocusTrigger();
@@ -709,7 +727,10 @@ function StudioWorkspace({
               setSidebarOpen(true);
               setSidebarTab('bibtex');
             }}
-            onInsertSnippet={(s) => store.insertTextAtCaret(s, 0)}
+            onInsertSnippet={(s) => {
+              ensureTexBufferActive();
+              store.insertTextAtCaret(s, 0);
+            }}
             onInsertPackage={store.insertPackage}
           />
         </div>
@@ -790,9 +811,21 @@ function StudioWorkspace({
           setVisualToolsState((prev) => ({ ...prev, open: false }));
           restoreFocusTrigger();
         }}
-        onInsertMath={(tex) => store.insertTextAtCaret(tex, 0)}
-        onInsertTable={store.insertSpreadsheetTable}
-        onInsertChart={store.insertPGFPlotChart}
+        onInsertMath={(tex) => {
+          skipNextFocusRestoreRef.current = true;
+          ensureTexBufferActive();
+          store.insertTextAtCaret(tex, 0);
+        }}
+        onInsertTable={(grid) => {
+          skipNextFocusRestoreRef.current = true;
+          ensureTexBufferActive();
+          store.insertSpreadsheetTable(grid);
+        }}
+        onInsertChart={(chart) => {
+          skipNextFocusRestoreRef.current = true;
+          ensureTexBufferActive();
+          store.insertPGFPlotChart(chart);
+        }}
       />
 
       <FigureAssistantModal
@@ -802,7 +835,11 @@ function StudioWorkspace({
           setFigureModalState({ open: false, file: null });
           restoreFocusTrigger();
         }}
-        onUploadAndInsert={store.uploadAndInsertFigure}
+        onUploadAndInsert={async (primary, secondary, config) => {
+          skipNextFocusRestoreRef.current = true;
+          ensureTexBufferActive();
+          await store.uploadAndInsertFigure(primary, secondary, config);
+        }}
       />
 
       <FontManagerModal

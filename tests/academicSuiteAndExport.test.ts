@@ -26,6 +26,11 @@ import { getLaTeXCompletions } from '../client/src/services/latexAutoComplete.js
 import { parseDocumentOutline } from '../client/src/services/outlineParser.js';
 import { checkProseSpelling } from '../client/src/services/spellCheckService.js';
 import { buildSubmissionZipBundle } from '../client/src/services/submissionExport.js';
+import {
+  computeMinimalTextDiff,
+  mapOffsetThroughDiff,
+  resolveBodyInsertionRange,
+} from '../client/src/services/textDiff.js';
 
 describe('Academic Suite, Expl3 Linter, Demystifier, Spellcheck & Zip Export', () => {
   it('lints expl3 usage, respects Student Mode, and computes prose statistics', () => {
@@ -243,5 +248,36 @@ Hello world.
 
     bibText = deleteBibEntryFromText(bibText, 'knuth1984tex');
     expect(parseBibTeX(bibText)).toHaveLength(0);
+  });
+
+  it('computes minimal preamble diffs and maps editor cursor offsets without resetting to 0', () => {
+    const before = '\\documentclass{article}\n\\begin{document}\nHello world!\n\\end{document}\n';
+    const pkg = '\\usepackage{booktabs}\n';
+    const after = `\\documentclass{article}\n${pkg}\\begin{document}\nHello world!\n\\end{document}\n`;
+
+    const caretBefore = before.indexOf('world!');
+    const diff = computeMinimalTextDiff(before, after);
+    expect(diff).toEqual({
+      from: before.indexOf('\\begin{document}'),
+      to: before.indexOf('\\begin{document}'),
+      insert: pkg,
+    });
+
+    const mappedCaret = mapOffsetThroughDiff(caretBefore, diff, after.length);
+    expect(after.slice(mappedCaret, mappedCaret + 6)).toBe('world!');
+    expect(computeMinimalTextDiff(after, after)).toBeNull();
+
+    // Body-only inserts relocate inside \begin{document}...\end{document} if caret is in preamble or after \end{document}
+    const tableSnippet = '\\begin{table}[htbp]\n\\end{table}\n';
+    const fromPreamble = resolveBodyInsertionRange(after, 0, 0, tableSnippet);
+    expect(fromPreamble.from).toBe(after.lastIndexOf('\\end{document}'));
+
+    const fromAfterEnd = resolveBodyInsertionRange(after, after.length, after.length, tableSnippet);
+    expect(fromAfterEnd.from).toBe(after.lastIndexOf('\\end{document}'));
+
+    // Inside the document body, exact cursor location is preserved (with leading newline if mid-line)
+    const fromBody = resolveBodyInsertionRange(after, mappedCaret, mappedCaret, tableSnippet);
+    expect(fromBody.from).toBe(mappedCaret);
+    expect(fromBody.insertText.startsWith('\n\\begin{table}')).toBe(true);
   });
 });

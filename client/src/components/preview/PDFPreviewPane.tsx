@@ -45,9 +45,11 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const pageRenderTasksRef = useRef<Map<number, pdfjsLib.RenderTask>>(new Map());
 
   const [numPages, setNumPages] = useState(0);
   const [pagesMeta, setPagesMeta] = useState<RenderedPageMeta[]>([]);
+  const [docVersion, setDocVersion] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState('1');
   const [wellSize, setWellSize] = useState({ width: 560, height: 720 });
@@ -125,6 +127,7 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
         }
         if (!cancelled) {
           setPagesMeta(metas);
+          setDocVersion((v) => v + 1);
           setCurrentPage((prev) => Math.min(doc.numPages, Math.max(1, prev)));
           requestAnimationFrame(() => {
             if (wellRef.current) {
@@ -144,62 +147,81 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
     };
   }, [pdfBytes]);
 
-  // Render pages onto canvases whenever pagesMeta or effectiveScale updates
+  // Render pages onto canvases whenever docVersion, pagesMeta, or effectiveScale updates
   useEffect(() => {
     const doc = pdfDocRef.current;
     if (!doc || pagesMeta.length === 0) return;
 
     let cancelled = false;
-    const activeTasks: pdfjsLib.RenderTask[] = [];
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
 
     (async () => {
-      for (const meta of pagesMeta) {
-        if (cancelled) return;
-        const canvas = canvasRefs.current.get(meta.pageNumber);
-        if (!canvas) continue;
-        const page = await doc.getPage(meta.pageNumber);
-        if (cancelled) return;
+      try {
+        for (const meta of pagesMeta) {
+          if (cancelled) return;
+          const canvas = canvasRefs.current.get(meta.pageNumber);
+          if (!canvas) continue;
 
-        const cssViewport = page.getViewport({ scale: effectiveScale });
-        const renderViewport = page.getViewport({ scale: effectiveScale * dpr });
-
-        canvas.width = Math.ceil(renderViewport.width);
-        canvas.height = Math.ceil(renderViewport.height);
-        canvas.style.width = `${Math.ceil(cssViewport.width)}px`;
-        canvas.style.height = `${Math.ceil(cssViewport.height)}px`;
-
-        const ctx = canvas.getContext('2d');
-        if (!ctx) continue;
-
-        const task = page.render({
-          canvasContext: ctx,
-          viewport: renderViewport,
-        });
-        activeTasks.push(task);
-        try {
-          await task.promise;
-        } catch (err) {
-          if (
-            err &&
-            typeof err === 'object' &&
-            'name' in err &&
-            (err as { name: string }).name === 'RenderingCancelledException'
-          ) {
-            return;
+          // Ensure any previous render task on this canvas fully settles before starting a new render
+          const prevTask = pageRenderTasksRef.current.get(meta.pageNumber);
+          if (prevTask) {
+            prevTask.cancel();
+            await prevTask.promise.catch(() => {});
+            pageRenderTasksRef.current.delete(meta.pageNumber);
           }
-          throw err;
+          if (cancelled) return;
+
+          const page = await doc.getPage(meta.pageNumber);
+          if (cancelled) return;
+
+          const cssViewport = page.getViewport({ scale: effectiveScale });
+          const renderViewport = page.getViewport({ scale: effectiveScale * dpr });
+
+          canvas.width = Math.ceil(renderViewport.width);
+          canvas.height = Math.ceil(renderViewport.height);
+          canvas.style.width = `${Math.ceil(cssViewport.width)}px`;
+          canvas.style.height = `${Math.ceil(cssViewport.height)}px`;
+
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+
+          const task = page.render({
+            canvasContext: ctx,
+            viewport: renderViewport,
+          });
+          pageRenderTasksRef.current.set(meta.pageNumber, task);
+          try {
+            await task.promise;
+          } catch (err) {
+            if (
+              err &&
+              typeof err === 'object' &&
+              'name' in err &&
+              (err as { name: string }).name === 'RenderingCancelledException'
+            ) {
+              return;
+            }
+            throw err;
+          } finally {
+            if (pageRenderTasksRef.current.get(meta.pageNumber) === task) {
+              pageRenderTasksRef.current.delete(meta.pageNumber);
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRenderError(err instanceof Error ? err.message : 'Unable to render PDF page');
         }
       }
     })();
 
     return () => {
       cancelled = true;
-      for (const task of activeTasks) {
+      for (const task of pageRenderTasksRef.current.values()) {
         task.cancel();
       }
     };
-  }, [pagesMeta, effectiveScale]);
+  }, [docVersion, pagesMeta, effectiveScale]);
 
   // Forward SyncTeX highlight & scroll
   useEffect(() => {

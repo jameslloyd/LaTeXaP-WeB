@@ -2,6 +2,10 @@ import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { parseSyncTeX } from '../client/src/engine/synctexParser.js';
 import { compileWithWebTypesetter } from '../client/src/engine/webTypesetter.js';
+import {
+  generateBooktabsTable,
+  generatePGFPlotChart,
+} from '../client/src/services/academicToolsGenerator.js';
 import { LATEX_TEMPLATES } from '../client/src/services/latexCatalog.js';
 
 const TINY_PNG = Uint8Array.from(
@@ -192,5 +196,60 @@ Hello & world
     expect(errors.some((e) => e.message.includes('&') && e.line === 3)).toBe(true);
     expect(errors.some((e) => e.message.toLowerCase().includes('brace'))).toBe(true);
     expect(errors.some((e) => e.message.includes('itemize'))).toBe(true);
+  });
+
+  it('renders generated booktabs tables and figure-wrapped pgfplots charts even when inserted mid-line', async () => {
+    const tableTex = generateBooktabsTable({
+      headers: ['Method', 'Accuracy', 'Notes'],
+      rows: [
+        ['Baseline', '89.2%', 'R&D v1'],
+        ['LaTeXaP-Net', '94.8%', 'R&D v2'],
+      ],
+      alignments: ['l', 'r', 'c'],
+      boldHeader: true,
+      caption: 'Model Accuracy (%)',
+      label: 'tab:acc',
+    });
+
+    const chartTex = generatePGFPlotChart({
+      chartType: 'line',
+      title: 'Training Loss vs Epoch',
+      xLabel: 'Epoch',
+      yLabel: 'Loss',
+      csvText: '1,0.82\n2,0.54\n3,0.36\n4,0.24',
+      showGrid: true,
+      showLegend: true,
+      caption: 'Convergence curve across 4 epochs.',
+      label: 'fig:loss',
+    });
+
+    const tex = `\\documentclass{article}
+\\usepackage{booktabs}
+\\usepackage{pgfplots}
+\\begin{document}
+\\section{Results}
+Table inline:${tableTex}
+Chart inline:${chartTex}
+\\end{document}
+`;
+
+    const out = await compileWithWebTypesetter({
+      mainTex: tex,
+      bibContent: '',
+      files: { 'main.tex': tex },
+      binaryAssets: {},
+      customFonts: [],
+    });
+
+    expect(out.diagnostics.filter((d) => d.severity === 'Error')).toHaveLength(0);
+    expect(out.pdfBytes).not.toBeNull();
+    const pdfRaw = Buffer.from(out.pdfBytes!).toString('latin1');
+    // Chart inside \begin{figure} must render as a real chart, NOT the empty TikZ placeholder box
+    expect(pdfRaw).not.toContain('TikZ / Vector Figure');
+    const synctex = parseSyncTeX(out.synctexText);
+    const tableLine = tex.split('\n').findIndex((l) => l.includes('\\begin{table}')) + 1;
+    const chartLine = tex.split('\n').findIndex((l) => l.includes('\\begin{figure}')) + 1;
+    expect(synctex.forwardSearch(tableLine)).not.toBeNull();
+    expect(synctex.forwardSearch(chartLine)).not.toBeNull();
   });
 });

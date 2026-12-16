@@ -33,6 +33,9 @@ interface ChartPlotBlock {
   title: string;
   xLabel: string;
   yLabel: string;
+  showGrid: boolean;
+  legend: string;
+  xTickLabels?: string[];
   points: Array<{ x: number; y: number }>;
   caption: string;
 }
@@ -283,7 +286,7 @@ function resolveInputsAndValidate(
   // Brace & environment matching
   const braceStack: number[] = [];
   const envStack: Array<{ name: string; line: number }> = [];
-  let inTabularOrMath = false;
+  let tabularOrMathDepth = 0;
 
   for (const node of expandedLines) {
     const line = stripLineComment(node.text);
@@ -314,8 +317,8 @@ function resolveInputsAndValidate(
     for (const m of beginMatches) {
       const env = m[1].trim();
       envStack.push({ name: env, line: node.line });
-      if (/^(tabular|tabularx|array|align\*?|gather\*?|matrix|pmatrix|bmatrix)$/.test(env)) {
-        inTabularOrMath = true;
+      if (/^(tabular|tabularx|longtable|array|align\*?|gather\*?|matrix|pmatrix|bmatrix|vmatrix|Bmatrix|cases)$/.test(env)) {
+        tabularOrMathDepth += 1;
       }
     }
 
@@ -345,16 +348,19 @@ function resolveInputsAndValidate(
           `l.${node.line}`
         );
         envStack.pop();
+        if (/^(tabular|tabularx|longtable|array|align\*?|gather\*?|matrix|pmatrix|bmatrix|vmatrix|Bmatrix|cases)$/.test(top.name)) {
+          tabularOrMathDepth = Math.max(0, tabularOrMathDepth - 1);
+        }
       } else {
         envStack.pop();
-        if (/^(tabular|tabularx|array|align\*?|gather\*?|matrix|pmatrix|bmatrix)$/.test(env)) {
-          inTabularOrMath = false;
+        if (/^(tabular|tabularx|longtable|array|align\*?|gather\*?|matrix|pmatrix|bmatrix|vmatrix|Bmatrix|cases)$/.test(env)) {
+          tabularOrMathDepth = Math.max(0, tabularOrMathDepth - 1);
         }
       }
     }
 
     // Check unescaped & in prose (outside tabular/align and after \begin{document})
-    if (!inTabularOrMath && /(?:^|[^\\])&/.test(line) && !/\\(begin|end)\{/.test(line)) {
+    if (tabularOrMathDepth === 0 && /(?:^|[^\\])&/.test(line) && !/\\(begin|end)\{/.test(line)) {
       const idxDoc = fullStripped.indexOf('\\begin{document}');
       if (idxDoc >= 0) {
         const lineStartOffset = fullStripped.indexOf(line);
@@ -738,51 +744,164 @@ function prettifyMath(raw: string): string {
   return m.replace(/\s+/g, ' ').trim();
 }
 
-function parseTableBlock(envBody: string, line: number): TableCellBlock {
-  const captionMatch = envBody.match(/\\caption\{([^}]*)\}/);
-  const labelMatch = envBody.match(/\\label\{([^}]*)\}/);
-  const tabularMatch = envBody.match(/\\begin\{tabularx?\}(?:\{[^}]*\})?\{([^}]*)\}([\s\S]*?)\\end\{tabularx?\}/);
-  const colSpec = tabularMatch?.[1] || 'lll';
-  const alignments = Array.from(colSpec.replace(/[^lcr]/g, '')).map(
+function splitUnescapedAmpersands(rowStr: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < rowStr.length; i += 1) {
+    if (rowStr[i] === '&' && (i === 0 || rowStr[i - 1] !== '\\')) {
+      cells.push(current);
+      current = '';
+    } else {
+      current += rowStr[i];
+    }
+  }
+  cells.push(current);
+  return cells;
+}
+
+function extractCommandArg(text: string, commandName: string): string {
+  const re = new RegExp(`\\\\${commandName}(?:\\[[^\\]]*\\])?\\s*\\{`);
+  const m = re.exec(text);
+  if (!m) return '';
+  const braceIdx = m.index + m[0].length - 1;
+  return extractBalancedArg(text, braceIdx)?.content ?? '';
+}
+
+function extractAxisOption(text: string, optionName: string): string {
+  const re = new RegExp(`(?:^|[,\\[\\s])${optionName}\\s*=\\s*`, 'i');
+  const m = re.exec(text);
+  if (!m) return '';
+  const valStart = m.index + m[0].length;
+  if (text[valStart] === '{') {
+    return extractBalancedArg(text, valStart)?.content ?? '';
+  }
+  const endMatch = text.slice(valStart).match(/^([^,\]]+)/);
+  return endMatch ? endMatch[1].trim() : '';
+}
+
+function extractTabularBody(envBody: string): { colSpec: string; inner: string } {
+  const openRe = /\\begin\{(tabularx?|longtable)\}/;
+  const openMatch = openRe.exec(envBody);
+  if (!openMatch) {
+    return { colSpec: 'lll', inner: envBody };
+  }
+  const envName = openMatch[1];
+  let cursor = openMatch.index + openMatch[0].length;
+  while (cursor < envBody.length && /\s/.test(envBody[cursor])) cursor += 1;
+
+  // tabularx has a required width arg `{...}` before colSpec
+  if (envName === 'tabularx' && envBody[cursor] === '{') {
+    const widthArg = extractBalancedArg(envBody, cursor);
+    if (widthArg) {
+      cursor = widthArg.endIdx + 1;
+      while (cursor < envBody.length && /\s/.test(envBody[cursor])) cursor += 1;
+    }
+  }
+
+  // Optional vertical alignment `[t]`, `[c]`, `[b]`
+  if (envBody[cursor] === '[') {
+    const closeBracket = envBody.indexOf(']', cursor);
+    if (closeBracket !== -1) {
+      cursor = closeBracket + 1;
+      while (cursor < envBody.length && /\s/.test(envBody[cursor])) cursor += 1;
+    }
+  }
+
+  let colSpec = 'lll';
+  if (envBody[cursor] === '{') {
+    const specArg = extractBalancedArg(envBody, cursor);
+    if (specArg) {
+      colSpec = specArg.content;
+      cursor = specArg.endIdx + 1;
+    }
+  }
+
+  const endToken = `\\end{${envName}}`;
+  const endIdx = envBody.indexOf(endToken, cursor);
+  const inner = endIdx >= 0 ? envBody.slice(cursor, endIdx) : envBody.slice(cursor);
+  return { colSpec, inner };
+}
+
+function parseTableBlock(
+  envBody: string,
+  line: number,
+  bibMap: Map<string, ParsedBibItem>,
+  citedKeysOrder: string[],
+  labelNumbers: Map<string, string>
+): TableCellBlock {
+  const rawCaption = extractCommandArg(envBody, 'caption');
+  const rawLabel = extractCommandArg(envBody, 'label');
+  const { colSpec, inner: rawInner } = extractTabularBody(envBody);
+
+  // Strip balanced `p{...}`, `m{...}`, `b{...}`, `@{...}` from column spec before reading l/c/r
+  const normalizedSpec = colSpec.replace(/[pmb@*]\{[^{}]*\}/g, (m) => (m.startsWith('@') ? '' : 'l'));
+  const alignments = Array.from(normalizedSpec.replace(/[^lcrX]/g, '')).map(
     (c) => (c === 'c' ? 'c' : c === 'r' ? 'r' : 'l')
   );
-  const inner = (tabularMatch?.[2] || envBody)
-    .replace(/\\(?:toprule|midrule|bottomrule|hline)/g, '')
+  const inner = rawInner
+    .replace(/\\(?:toprule|midrule|bottomrule|hline|addlinespace|centering|endfirsthead|endhead|endfoot|endlastfoot)\b(?:\[[^\]]*\])?/g, '')
+    .replace(/\\cmidrule(?:\([^)]*\))?\{[^}]*\}/g, '')
+    .replace(/\\cline\{[^}]*\}/g, '')
     .trim();
 
   const rawRows = inner
-    .split(/\\\\/)
+    .split(/\\\\(?:\[[^\]]*\])?/)
     .map((r) => r.trim())
     .filter((r) => r.length > 0 && !r.startsWith('\\caption') && !r.startsWith('\\label'));
 
   const rows = rawRows.map((rowStr, idx) => ({
-    cells: rowStr.split('&').map((c) => c.replace(/\\textbf\{([^}]*)\}/g, '$1').replace(/[{}]/g, '').trim()),
+    cells: splitUnescapedAmpersands(rowStr).map((c) =>
+      prettifyInlineTeX(c.trim(), bibMap, citedKeysOrder, labelNumbers)
+    ),
     isHeader: idx === 0,
   }));
 
   return {
     kind: 'table',
     line,
-    caption: captionMatch?.[1]?.trim() || '',
-    label: labelMatch?.[1]?.trim() || '',
+    caption: rawCaption
+      ? prettifyInlineTeX(rawCaption.trim(), bibMap, citedKeysOrder, labelNumbers)
+      : '',
+    label: rawLabel.trim(),
     alignments: alignments.length > 0 ? alignments : ['l', 'c', 'r'],
     rows,
   };
 }
 
-function parseChartBlock(envBody: string, line: number): ChartPlotBlock {
-  const title = envBody.match(/title\s*=\s*\{([^}]*)\}/)?.[1] || 'Plot';
-  const xLabel = envBody.match(/xlabel\s*=\s*\{([^}]*)\}/)?.[1] || 'X';
-  const yLabel = envBody.match(/ylabel\s*=\s*\{([^}]*)\}/)?.[1] || 'Y';
-  const isBar = /ybar/.test(envBody);
+function parseChartBlock(
+  envBody: string,
+  line: number,
+  bibMap: Map<string, ParsedBibItem>,
+  citedKeysOrder: string[],
+  labelNumbers: Map<string, string>
+): ChartPlotBlock {
+  const rawTitle = extractAxisOption(envBody, 'title') || 'Plot';
+  const rawXLabel = extractAxisOption(envBody, 'xlabel') || 'X';
+  const rawYLabel = extractAxisOption(envBody, 'ylabel') || 'Y';
+  const rawLegend = extractCommandArg(envBody, 'legend');
+  const rawCaption = extractCommandArg(envBody, 'caption');
+  const showGrid = /grid\s*=\s*(?:major|both|minor)/i.test(envBody);
+  const isBar = /\bybar\b/.test(envBody);
   const isScatter = /only marks/.test(envBody);
   const chartType: 'line' | 'bar' | 'scatter' = isBar ? 'bar' : isScatter ? 'scatter' : 'line';
 
   const points: Array<{ x: number; y: number }> = [];
+  const xTickLabels: string[] = [];
+
   const coordsMatch = envBody.match(/coordinates\s*\{([\s\S]*?)\}/);
   if (coordsMatch) {
-    for (const m of coordsMatch[1].matchAll(/\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*\)/g)) {
-      points.push({ x: Number.parseFloat(m[1]), y: Number.parseFloat(m[2]) });
+    for (const m of coordsMatch[1].matchAll(/\(\s*([^,()]+?)\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*\)/g)) {
+      const rawX = m[1].trim();
+      const y = Number.parseFloat(m[2]);
+      if (!Number.isFinite(y)) continue;
+      const x = Number.parseFloat(rawX);
+      if (Number.isFinite(x) && /^[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?$/.test(rawX)) {
+        points.push({ x, y });
+      } else {
+        const idx = points.length + 1;
+        points.push({ x: idx, y });
+        xTickLabels.push(rawX);
+      }
     }
   } else {
     const tableMatch = envBody.match(/table(?:\[[^\]]*\])?\s*\{([\s\S]*?)\}/);
@@ -797,6 +916,27 @@ function parseChartBlock(envBody: string, line: number): ChartPlotBlock {
           }
         }
       }
+    } else {
+      // Support simple \addplot[domain=a:b] {expr}; curves
+      const domainMatch = envBody.match(/domain\s*=\s*([-+]?\d*\.?\d+)\s*:\s*([-+]?\d*\.?\d+)/);
+      const exprMatch = envBody.match(/\\addplot(?:\[[^\]]*\])?\s*\{([^{}]+)\}/);
+      if (exprMatch) {
+        const dMin = domainMatch ? Number.parseFloat(domainMatch[1]) : -2;
+        const dMax = domainMatch ? Number.parseFloat(domainMatch[2]) : 2;
+        const expr = exprMatch[1].trim();
+        const steps = 16;
+        for (let s = 0; s <= steps; s += 1) {
+          const xv = dMin + ((dMax - dMin) * s) / steps;
+          const substituted = expr
+            .replace(/\bx\s*\^\s*2\b/g, `(${xv}*${xv})`)
+            .replace(/\bx\s*\^\s*3\b/g, `(${xv}*${xv}*${xv})`)
+            .replace(/\bx\b/g, `(${xv})`);
+          const yv = evalMathExpr(substituted);
+          if (Number.isFinite(xv) && Number.isFinite(yv)) {
+            points.push({ x: xv, y: yv });
+          }
+        }
+      }
     }
   }
 
@@ -804,11 +944,14 @@ function parseChartBlock(envBody: string, line: number): ChartPlotBlock {
     kind: 'chart',
     line,
     chartType,
-    title,
-    xLabel,
-    yLabel,
+    title: prettifyInlineTeX(rawTitle, bibMap, citedKeysOrder, labelNumbers) || 'Plot',
+    xLabel: prettifyInlineTeX(rawXLabel, bibMap, citedKeysOrder, labelNumbers) || 'X',
+    yLabel: prettifyInlineTeX(rawYLabel, bibMap, citedKeysOrder, labelNumbers) || 'Y',
+    showGrid,
+    legend: rawLegend ? prettifyInlineTeX(rawLegend, bibMap, citedKeysOrder, labelNumbers) : '',
+    ...(xTickLabels.length > 0 ? { xTickLabels } : {}),
     points,
-    caption: envBody.match(/\\caption\{([^}]*)\}/)?.[1] || '',
+    caption: rawCaption ? prettifyInlineTeX(rawCaption, bibMap, citedKeysOrder, labelNumbers) : '',
   };
 }
 
@@ -877,10 +1020,24 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
     }
   }
 
-  // Parse body into blocks
+  // Parse body into blocks (split any mid-line block openers like `text \begin{table}` cleanly)
   const blocks: DocBlock[] = [];
   const citedKeysOrder: string[] = [];
-  const bodyLines = bodyText.split('\n');
+  const rawBodyLines = bodyText.split('\n');
+  const logicalLines: Array<{ lineNum: number; text: string }> = [];
+  const inlineEnvRe = /\\begin\{(?:table\*?|tabularx?|longtable|figure\*?|tikzpicture|equation\*?|align\*?)\}/;
+  for (let idx = 0; idx < rawBodyLines.length; idx += 1) {
+    const ln = lineOffset + idx + 1;
+    const stripped = stripLineComment(rawBodyLines[idx]);
+    const match = stripped.match(inlineEnvRe);
+    if (match && match.index !== undefined && match.index > 0 && stripped.slice(0, match.index).trim().length > 0) {
+      logicalLines.push({ lineNum: ln, text: stripped.slice(0, match.index) });
+      logicalLines.push({ lineNum: ln, text: stripped.slice(match.index) });
+    } else {
+      logicalLines.push({ lineNum: ln, text: rawBodyLines[idx] });
+    }
+  }
+  const bodyLines = logicalLines.map((l) => l.text);
   let secNum = 0;
   let subNum = 0;
   let subSubNum = 0;
@@ -900,7 +1057,7 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
   };
 
   for (let i = 0; i < bodyLines.length; i += 1) {
-    const lineNum = lineOffset + i + 1;
+    const lineNum = logicalLines[i].lineNum;
     const rawLine = stripLineComment(bodyLines[i]).trim();
 
     if (!rawLine) {
@@ -990,7 +1147,22 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         i += 1;
         envLines.push(stripLineComment(bodyLines[i]));
       }
-      blocks.push(parseTableBlock(envLines.join('\n'), lineNum));
+      blocks.push(parseTableBlock(envLines.join('\n'), lineNum, bibMap, citedKeysOrder, labelNumbers));
+      continue;
+    }
+
+    if (
+      rawLine.startsWith('\\begin{tabular}') ||
+      rawLine.startsWith('\\begin{tabularx}') ||
+      rawLine.startsWith('\\begin{longtable}')
+    ) {
+      flushParagraph();
+      const envLines: string[] = [rawLine];
+      while (i + 1 < bodyLines.length && !/\\end\{(?:tabularx?|longtable)\}/.test(bodyLines[i])) {
+        i += 1;
+        envLines.push(stripLineComment(bodyLines[i]));
+      }
+      blocks.push(parseTableBlock(envLines.join('\n'), lineNum, bibMap, citedKeysOrder, labelNumbers));
       continue;
     }
 
@@ -1002,8 +1174,8 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         envLines.push(stripLineComment(bodyLines[i]));
       }
       const joinedEnv = envLines.join('\n');
-      if (joinedEnv.includes('axis')) {
-        blocks.push(parseChartBlock(joinedEnv, lineNum));
+      if (joinedEnv.includes('\\begin{axis}') || joinedEnv.includes('\\addplot')) {
+        blocks.push(parseChartBlock(joinedEnv, lineNum, bibMap, citedKeysOrder, labelNumbers));
       } else {
         blocks.push({
           kind: 'figure',
@@ -1024,12 +1196,22 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         envLines.push(stripLineComment(bodyLines[i]));
       }
       const joinedEnv = envLines.join('\n');
-      const paths = Array.from(joinedEnv.matchAll(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g)).map(
-        (m) => m[1].trim()
-      );
-      const cap = joinedEnv.match(/\\caption\{([^}]*)\}/)?.[1] || '';
-      const lbl = joinedEnv.match(/\\label\{([^}]*)\}/)?.[1] || '';
-      blocks.push({ kind: 'figure', line: lineNum, paths, caption: cap, label: lbl });
+      if (
+        joinedEnv.includes('\\begin{axis}') ||
+        (joinedEnv.includes('\\begin{tikzpicture}') && joinedEnv.includes('\\addplot'))
+      ) {
+        blocks.push(parseChartBlock(joinedEnv, lineNum, bibMap, citedKeysOrder, labelNumbers));
+      } else if (/\\begin\{tabularx?\}/.test(joinedEnv)) {
+        blocks.push(parseTableBlock(joinedEnv, lineNum, bibMap, citedKeysOrder, labelNumbers));
+      } else {
+        const paths = Array.from(joinedEnv.matchAll(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g)).map(
+          (m) => m[1].trim()
+        );
+        const rawCap = joinedEnv.match(/\\caption\{([^}]*)\}/)?.[1] || '';
+        const cap = rawCap ? prettifyInlineTeX(rawCap, bibMap, citedKeysOrder, labelNumbers) : '';
+        const lbl = joinedEnv.match(/\\label\{([^}]*)\}/)?.[1] || '';
+        blocks.push({ kind: 'figure', line: lineNum, paths, caption: cap, label: lbl });
+      }
       continue;
     }
 
@@ -1413,8 +1595,9 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
     if (block.kind === 'table') {
       tableCount += 1;
       const rowH = 18;
-      const totalH = block.rows.length * rowH + 34;
+      const totalH = Math.max(1, block.rows.length) * rowH + 34;
       ensureSpace(totalH);
+      const tableStartY = cursorYFromTop;
       if (block.caption) {
         drawTextLine(`Table ${tableCount}: ${block.caption}`, block.line, marginX, 10, boldFont);
         cursorYFromTop += 16;
@@ -1433,8 +1616,24 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         const row = block.rows[rIdx];
         const f = row.isHeader ? boldFont : bodyFont;
         for (let cIdx = 0; cIdx < numCols; cIdx += 1) {
-          const cellText = sanitizeForPdfFont(row.cells[cIdx] || '', false);
-          drawTextLine(cellText, block.line, marginX + cIdx * colW + 4, 9.5, f);
+          let cellText = sanitizeForPdfFont(row.cells[cIdx] || '', false);
+          const maxCellW = Math.max(20, colW - 8);
+          if (f.widthOfTextAtSize(cellText, 9.5) > maxCellW) {
+            let trimmed = cellText;
+            while (trimmed.length > 1 && f.widthOfTextAtSize(`${trimmed}...`, 9.5) > maxCellW) {
+              trimmed = trimmed.slice(0, -1);
+            }
+            cellText = `${trimmed}...`;
+          }
+          const cellWidth = f.widthOfTextAtSize(cellText, 9.5);
+          const align = block.alignments[cIdx] ?? 'l';
+          const cellX =
+            align === 'r'
+              ? marginX + (cIdx + 1) * colW - cellWidth - 4
+              : align === 'c'
+                ? marginX + cIdx * colW + Math.max(4, (colW - cellWidth) / 2)
+                : marginX + cIdx * colW + 4;
+          drawTextLine(cellText, block.line, cellX, 9.5, f);
         }
         cursorYFromTop += rowH;
         if (rIdx === 0) {
@@ -1452,17 +1651,20 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         thickness: 1.2,
         color: rgb(0.15, 0.18, 0.24),
       });
+      recordSyncBox(block.line, marginX, tableStartY, contentWidth, Math.max(20, cursorYFromTop - tableStartY));
       cursorYFromTop += 12;
       continue;
     }
 
     if (block.kind === 'chart') {
       figureCount += 1;
-      const chartW = contentWidth * 0.82;
-      const chartH = 150;
+      const chartW = contentWidth * 0.84;
+      const chartH = 160;
       const chartX = marginX + (contentWidth - chartW) / 2;
-      ensureSpace(chartH + 54);
-      drawTextLine(block.title, block.line, chartX + chartW / 2 - 40, 10.5, boldFont);
+      ensureSpace(chartH + 68);
+      const safeTitle = sanitizeForPdfFont(block.title, false);
+      const titleW = boldFont.widthOfTextAtSize(safeTitle, 10.5);
+      drawTextLine(safeTitle, block.line, chartX + Math.max(0, (chartW - titleW) / 2), 10.5, boldFont);
       cursorYFromTop += 16;
 
       const boxTopY = pageHeight - cursorYFromTop;
@@ -1478,38 +1680,124 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
       });
 
       const pts = block.points.length > 0 ? block.points : [{ x: 1, y: 1 }, { x: 2, y: 2 }];
-      const minX = Math.min(...pts.map((p) => p.x));
-      const maxX = Math.max(...pts.map((p) => p.x), minX + 1);
-      const minY = Math.min(0, ...pts.map((p) => p.y));
-      const maxY = Math.max(...pts.map((p) => p.y), minY + 1);
+      const rawMinX = Math.min(...pts.map((p) => p.x));
+      const rawMaxX = Math.max(...pts.map((p) => p.x));
+      const xPad = block.chartType === 'bar' ? 0.6 : 0;
+      const minX = rawMinX - xPad;
+      const maxX = rawMaxX === rawMinX ? rawMinX + 1 + xPad : rawMaxX + xPad;
+      const rawMinY = Math.min(0, ...pts.map((p) => p.y));
+      const rawMaxY = Math.max(...pts.map((p) => p.y));
+      const minY = rawMinY;
+      const maxY = rawMaxY === rawMinY ? rawMinY + 1 : rawMaxY;
 
-      const pad = 18;
-      const mapX = (x: number) => chartX + pad + ((x - minX) / (maxX - minX)) * (chartW - pad * 2);
-      const mapY = (y: number) => boxBottomY + pad + ((y - minY) / (maxY - minY)) * (chartH - pad * 2);
+      const padLeft = 36;
+      const padRight = 18;
+      const padTop = 16;
+      const padBottom = 26;
+      const plotW = Math.max(40, chartW - padLeft - padRight);
+      const plotH = Math.max(40, chartH - padTop - padBottom);
+
+      const mapX = (x: number) => chartX + padLeft + ((x - minX) / (maxX - minX)) * plotW;
+      const mapY = (y: number) => boxBottomY + padBottom + ((y - minY) / (maxY - minY)) * plotH;
+
+      // Axes inside box
+      currentPage.drawLine({
+        start: { x: chartX + padLeft, y: boxBottomY + padBottom },
+        end: { x: chartX + padLeft + plotW, y: boxBottomY + padBottom },
+        thickness: 0.8,
+        color: rgb(0.35, 0.4, 0.5),
+      });
+      currentPage.drawLine({
+        start: { x: chartX + padLeft, y: boxBottomY + padBottom },
+        end: { x: chartX + padLeft, y: boxBottomY + padBottom + plotH },
+        thickness: 0.8,
+        color: rgb(0.35, 0.4, 0.5),
+      });
 
       // Grid lines
-      for (let g = 1; g <= 3; g += 1) {
-        const gy = boxBottomY + pad + (g / 4) * (chartH - pad * 2);
-        currentPage.drawLine({
-          start: { x: chartX + pad, y: gy },
-          end: { x: chartX + chartW - pad, y: gy },
-          thickness: 0.4,
-          color: rgb(0.86, 0.88, 0.92),
-        });
+      if (block.showGrid) {
+        for (let g = 1; g <= 3; g += 1) {
+          const gy = boxBottomY + padBottom + (g / 4) * plotH;
+          currentPage.drawLine({
+            start: { x: chartX + padLeft, y: gy },
+            end: { x: chartX + padLeft + plotW, y: gy },
+            thickness: 0.4,
+            color: rgb(0.86, 0.88, 0.92),
+          });
+        }
       }
 
+      // Tick labels (min/max on X and Y)
+      const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ''));
+      const tickColor = rgb(0.38, 0.42, 0.5);
+      currentPage.drawText(fmtNum(maxY), {
+        x: chartX + 4,
+        y: boxBottomY + padBottom + plotH - 4,
+        size: 7.5,
+        font: bodyFont,
+        color: tickColor,
+      });
+      currentPage.drawText(fmtNum(minY), {
+        x: chartX + 4,
+        y: boxBottomY + padBottom - 2,
+        size: 7.5,
+        font: bodyFont,
+        color: tickColor,
+      });
+      const minXStr = block.xTickLabels?.[0]
+        ? sanitizeForPdfFont(block.xTickLabels[0], false)
+        : fmtNum(rawMinX);
+      const maxXStr =
+        block.xTickLabels && block.xTickLabels.length > 0
+          ? sanitizeForPdfFont(block.xTickLabels[block.xTickLabels.length - 1], false)
+          : fmtNum(rawMaxX);
+      currentPage.drawText(minXStr, {
+        x: chartX + padLeft - 2,
+        y: boxBottomY + padBottom - 10,
+        size: 7.5,
+        font: bodyFont,
+        color: tickColor,
+      });
+      const maxXW = bodyFont.widthOfTextAtSize(maxXStr, 7.5);
+      currentPage.drawText(maxXStr, {
+        x: chartX + padLeft + plotW - maxXW,
+        y: boxBottomY + padBottom - 10,
+        size: 7.5,
+        font: bodyFont,
+        color: tickColor,
+      });
+
+      // Axis labels
+      const safeXLabel = sanitizeForPdfFont(block.xLabel, false);
+      const xLabelW = bodyFont.widthOfTextAtSize(safeXLabel, 8);
+      currentPage.drawText(safeXLabel, {
+        x: chartX + padLeft + Math.max(0, (plotW - xLabelW) / 2),
+        y: boxBottomY + 4,
+        size: 8,
+        font: bodyFont,
+        color: rgb(0.22, 0.25, 0.32),
+      });
+      const safeYLabel = sanitizeForPdfFont(block.yLabel, false);
+      currentPage.drawText(safeYLabel, {
+        x: chartX + 4,
+        y: boxTopY - 11,
+        size: 7.5,
+        font: italicFont,
+        color: rgb(0.22, 0.25, 0.32),
+      });
+
       if (block.chartType === 'bar') {
-        const bw = Math.max(8, (chartW - pad * 2) / (pts.length * 1.8));
+        const bw = Math.min(32, Math.max(8, plotW / (pts.length * 1.8)));
         for (const pt of pts) {
           const px = mapX(pt.x) - bw / 2;
           const py = mapY(pt.y);
           const base = mapY(minY);
           currentPage.drawRectangle({
             x: px,
-            y: base,
+            y: Math.min(base, py),
             width: bw,
-            height: Math.max(2, py - base),
-            color: rgb(0.18, 0.46, 0.82),
+            height: Math.max(2, Math.abs(py - base)),
+            color: rgb(0.22, 0.45, 0.8),
           });
         }
       } else {
@@ -1531,6 +1819,29 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
             color: rgb(0.12, 0.34, 0.68),
           });
         }
+      }
+
+      if (block.legend) {
+        const safeLeg = sanitizeForPdfFont(block.legend, false);
+        const legW = bodyFont.widthOfTextAtSize(safeLeg, 7.5) + 14;
+        const legX = chartX + chartW - padRight - legW;
+        const legY = boxTopY - padTop - 14;
+        currentPage.drawRectangle({
+          x: legX,
+          y: legY,
+          width: legW,
+          height: 13,
+          color: rgb(1, 1, 1),
+          borderColor: rgb(0.75, 0.78, 0.84),
+          borderWidth: 0.5,
+        });
+        currentPage.drawText(safeLeg, {
+          x: legX + 7,
+          y: legY + 3.5,
+          size: 7.5,
+          font: bodyFont,
+          color: rgb(0.15, 0.2, 0.3),
+        });
       }
 
       recordSyncBox(block.line, chartX, cursorYFromTop, chartW, chartH);

@@ -17,6 +17,7 @@ import { searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
 import {
   Decoration,
+  drawSelection,
   EditorView,
   GutterMarker,
   gutter,
@@ -24,7 +25,10 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  ViewPlugin,
+  WidgetType,
   type DecorationSet,
+  type ViewUpdate,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import { AlertCircle, AlertTriangle, BookOpen, Check, FileCode2, SpellCheck, Upload, Wand2 } from 'lucide-react';
@@ -36,6 +40,85 @@ import type {
   LaTeXDiagnostic,
   SpellingIssue,
 } from '@shared/types';
+import {
+  computeMinimalTextDiff,
+  mapOffsetThroughDiff,
+  resolveBodyInsertionRange,
+} from '../../services/textDiff';
+
+function buildEditorTheme(fontFamily: string, fontSize: number) {
+  return EditorView.theme({
+    '&': {
+      fontFamily,
+      fontSize: `${fontSize}px`,
+    },
+    '.cm-content': {
+      fontFamily,
+      fontSize: `${fontSize}px`,
+      caretColor: 'var(--editor-cursor)',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeftWidth: '2px',
+      borderLeftColor: 'var(--editor-cursor)',
+    },
+    '.cm-gutters': {
+      fontFamily,
+      fontSize: `${Math.max(11, fontSize - 1)}px`,
+    },
+    '.cm-tooltip': {
+      backgroundColor: 'var(--bg-surface)',
+      color: 'var(--text-primary)',
+      border: '1px solid var(--border-strong)',
+      borderRadius: 'var(--radius-md)',
+      boxShadow: 'var(--shadow-lg)',
+    },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+      backgroundColor: 'var(--bg-surface)',
+      color: 'var(--text-primary)',
+      fontFamily: 'var(--font-mono)',
+      fontSize: '12.5px',
+      maxHeight: '260px',
+      padding: '4px',
+    },
+    '.cm-tooltip-autocomplete > ul > li': {
+      color: 'var(--text-primary)',
+      padding: '4px 8px',
+      borderRadius: 'var(--radius-xs)',
+    },
+    '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+      backgroundColor: 'var(--accent-solid)',
+      color: 'var(--accent-solid-text)',
+    },
+    '.cm-completionLabel': {
+      color: 'inherit',
+      fontWeight: '600',
+    },
+    '.cm-completionMatchedText': {
+      color: 'var(--accent-text)',
+      textDecoration: 'underline',
+      fontWeight: '700',
+    },
+    '.cm-completionDetail': {
+      color: 'var(--text-muted)',
+      fontFamily: 'var(--font-sans)',
+      fontSize: '11.5px',
+      marginLeft: '10px',
+      fontStyle: 'normal',
+    },
+    '.cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionDetail, .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionMatchedText, .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionIcon': {
+      color: 'var(--accent-solid-text)',
+    },
+    '.cm-completionInfo': {
+      backgroundColor: 'var(--bg-surface-elevated)',
+      color: 'var(--text-primary)',
+      border: '1px solid var(--border-strong)',
+      borderRadius: 'var(--radius-md)',
+      padding: '8px 10px',
+      fontFamily: 'var(--font-sans)',
+      fontSize: '12px',
+    },
+  });
+}
 
 interface LaTeXStreamState {
   inMath: boolean;
@@ -222,6 +305,46 @@ class DiagnosticGutterMarker extends GutterMarker {
   }
 }
 
+class UnfocusedCaretWidget extends WidgetType {
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-unfocused-caret';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+const unfocusedCaretWidget = new UnfocusedCaretWidget();
+
+const unfocusedCaretPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+
+    constructor(view: EditorView) {
+      this.decorations = this.build(view);
+    }
+
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.selectionSet || update.focusChanged) {
+        this.decorations = this.build(update.view);
+      }
+    }
+
+    private build(view: EditorView): DecorationSet {
+      if (view.hasFocus) return Decoration.none;
+      const head = view.state.selection.main.head;
+      return Decoration.set([
+        Decoration.widget({ widget: unfocusedCaretWidget, side: 1 }).range(head),
+      ]);
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
+
 const lineDecorationField = StateField.define<DecorationSet>({
   create() {
     return Decoration.none;
@@ -327,6 +450,10 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartmentRef = useRef(new Compartment());
   const sourceRef = useRef(sourceText);
+  const activeFilePathRef = useRef(activeFilePath);
+  const prevFilePathRef = useRef(activeFilePath);
+  const isExternalSyncRef = useRef(false);
+  const savedSelectionsRef = useRef<Record<string, { anchor: number; head: number; docText: string }>>({});
   const bibRef = useRef(bibEntries);
   const diagRef = useRef(diagnostics);
   const onChangeSourceRef = useRef(onChangeSource);
@@ -345,6 +472,7 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
   );
 
   sourceRef.current = sourceText;
+  activeFilePathRef.current = activeFilePath;
   bibRef.current = bibEntries;
   diagRef.current = effectiveDiagnostics;
   onChangeSourceRef.current = onChangeSource;
@@ -445,20 +573,7 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
     });
 
     const themeExt = themeCompartmentRef.current.of(
-      EditorView.theme({
-        '&': {
-          fontFamily: editorFontFamily,
-          fontSize: `${editorFontSize}px`,
-        },
-        '.cm-content': {
-          fontFamily: editorFontFamily,
-          fontSize: `${editorFontSize}px`,
-        },
-        '.cm-gutters': {
-          fontFamily: editorFontFamily,
-          fontSize: `${Math.max(11, editorFontSize - 1)}px`,
-        },
-      })
+      buildEditorTheme(editorFontFamily, editorFontSize)
     );
 
     const state = EditorState.create({
@@ -466,6 +581,8 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
       extensions: [
         diagGutter,
         lineNumbers(),
+        drawSelection(),
+        unfocusedCaretPlugin,
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
@@ -505,12 +622,18 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
           },
         }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          if (update.docChanged && !isExternalSyncRef.current) {
             const nextText = update.state.doc.toString();
             onChangeSourceRef.current(nextText);
           }
           if (update.selectionSet || update.docChanged) {
-            const head = update.state.selection.main.head;
+            const mainSel = update.state.selection.main;
+            savedSelectionsRef.current[activeFilePathRef.current] = {
+              anchor: mainSel.anchor,
+              head: mainSel.head,
+              docText: update.state.doc.toString(),
+            };
+            const head = mainSel.head;
             const lineObj = update.state.doc.lineAt(head);
             const col = head - lineObj.from + 1;
             setCursorPos({ line: lineObj.number, col });
@@ -543,35 +666,71 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
     if (!view) return;
     view.dispatch({
       effects: themeCompartmentRef.current.reconfigure(
-        EditorView.theme({
-          '&': {
-            fontFamily: editorFontFamily,
-            fontSize: `${editorFontSize}px`,
-          },
-          '.cm-content': {
-            fontFamily: editorFontFamily,
-            fontSize: `${editorFontSize}px`,
-          },
-          '.cm-gutters': {
-            fontFamily: editorFontFamily,
-            fontSize: `${Math.max(11, editorFontSize - 1)}px`,
-          },
-        })
+        buildEditorTheme(editorFontFamily, editorFontSize)
       ),
     });
   }, [editorFontFamily, editorFontSize]);
 
-  // Sync external sourceText updates (e.g. file switch, template load, auto-fix)
+  // Sync external sourceText updates (e.g. file switch, preamble \usepackage insert, template load, auto-fix)
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+
+    const prevPath = prevFilePathRef.current;
+    const isFileSwitch = prevPath !== activeFilePath;
     const current = view.state.doc.toString();
-    if (current !== sourceText) {
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: sourceText },
-      });
+
+    if (isFileSwitch) {
+      const prevSel = view.state.selection.main;
+      savedSelectionsRef.current[prevPath] = {
+        anchor: prevSel.anchor,
+        head: prevSel.head,
+        docText: current,
+      };
+      prevFilePathRef.current = activeFilePath;
+
+      const saved = savedSelectionsRef.current[activeFilePath];
+      const savedDiff = saved ? computeMinimalTextDiff(saved.docText, sourceText) : null;
+      const clampedAnchor = saved
+        ? mapOffsetThroughDiff(saved.anchor, savedDiff, sourceText.length)
+        : 0;
+      const clampedHead = saved
+        ? mapOffsetThroughDiff(saved.head, savedDiff, sourceText.length)
+        : 0;
+
+      isExternalSyncRef.current = true;
+      try {
+        view.dispatch({
+          ...(current !== sourceText
+            ? { changes: { from: 0, to: current.length, insert: sourceText } }
+            : {}),
+          selection: { anchor: clampedAnchor, head: clampedHead },
+        });
+      } finally {
+        isExternalSyncRef.current = false;
+      }
+      return;
     }
-  }, [sourceText]);
+
+    const diff = computeMinimalTextDiff(current, sourceText);
+    if (!diff) return;
+
+    // Apply minimal diff and explicitly map the caret across preamble edits
+    // (such as \usepackage{booktabs} inserted right before a Ribbon table/chart/figure insert).
+    const prevSel = view.state.selection.main;
+    const mappedAnchor = mapOffsetThroughDiff(prevSel.anchor, diff, sourceText.length);
+    const mappedHead = mapOffsetThroughDiff(prevSel.head, diff, sourceText.length);
+
+    isExternalSyncRef.current = true;
+    try {
+      view.dispatch({
+        changes: diff,
+        selection: { anchor: mappedAnchor, head: mappedHead },
+      });
+    } finally {
+      isExternalSyncRef.current = false;
+    }
+  }, [activeFilePath, sourceText]);
 
   // Sync diagnostics, spellcheck, and SyncTeX flash decorations
   useEffect(() => {
@@ -587,19 +746,21 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
     });
   }, [effectiveDiagnostics, flashLine, isEditingBib, proseSpellCheckEnabled, spellingIssues]);
 
-  // Consume pending insertion at caret
+  // Consume pending insertion at caret (keeping body-only inserts inside \begin{document}...\end{document})
   useEffect(() => {
     if (!pendingInsertion) return;
     const view = viewRef.current;
     if (!view) return;
     const sel = view.state.selection.main;
-    const insertedLength = pendingInsertion.text.length;
+    const docText = view.state.doc.toString();
+    const resolved = resolveBodyInsertionRange(docText, sel.from, sel.to, pendingInsertion.text);
+    const insertedLength = resolved.insertText.length;
     const nextAnchor = Math.max(
-      sel.from,
-      sel.from + insertedLength - (pendingInsertion.cursorBacktrackOffset || 0)
+      resolved.from,
+      resolved.from + insertedLength - (pendingInsertion.cursorBacktrackOffset || 0)
     );
     view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert: pendingInsertion.text },
+      changes: { from: resolved.from, to: resolved.to, insert: resolved.insertText },
       selection: { anchor: nextAnchor },
       scrollIntoView: true,
     });
