@@ -7,7 +7,19 @@ import {
   generateFigureSnippet,
   generatePGFPlotChart,
 } from '../client/src/services/academicToolsGenerator.js';
-import { parseBibTeX } from '../client/src/services/bibliographyParser.js';
+import {
+  buildBibEntry,
+  deleteBibEntryFromText,
+  parseBibTeX,
+  uniqueCitationKey,
+  upsertBibEntryInText,
+} from '../client/src/services/bibliographyParser.js';
+import {
+  isEmphAliasedInSource,
+  LATEX_TEMPLATES,
+  toggleEmphAliasInSource,
+} from '../client/src/services/latexCatalog.js';
+import { EDITOR_THEME_OPTIONS } from '../shared/types/latex.js';
 import { demystifyDiagnostics } from '../client/src/services/contextSuggestions.js';
 import { computeAcademicStatistics, lintExpl3 } from '../client/src/services/expl3Linter.js';
 import { getLaTeXCompletions } from '../client/src/services/latexAutoComplete.js';
@@ -184,5 +196,52 @@ Hello world.
     expect(exportedTex).not.toContain('Ada Lovelace');
     expect(exportedTex).toContain('Anonymous Author(s)');
     expect(exportedTex).not.toContain('private draft note');
+  });
+
+  it('supports v0.4.0 synced features: 8 editor themes, minimal blank template, emph alias & BibTeX CRUD', () => {
+    expect(EDITOR_THEME_OPTIONS).toHaveLength(8);
+    expect(EDITOR_THEME_OPTIONS.filter((t) => t.isLight)).toHaveLength(3);
+    expect(EDITOR_THEME_OPTIONS.filter((t) => !t.isLight)).toHaveLength(5);
+
+    const blank = LATEX_TEMPLATES.find((t) => t.id === 'minimal-blank');
+    expect(blank).toBeDefined();
+    expect(blank!.source).toContain('\\documentclass{article}');
+
+    const withAlias = toggleEmphAliasInSource(blank!.source, true);
+    expect(isEmphAliasedInSource(withAlias)).toBe(true);
+    expect(withAlias).toContain('\\let\\emph\\textit');
+    const withoutAlias = toggleEmphAliasInSource(withAlias, false);
+    expect(isEmphAliasedInSource(withoutAlias)).toBe(false);
+
+    const uniqueKey = uniqueCitationKey('knuth1984', new Set(['knuth1984']));
+    expect(uniqueKey).toBe('knuth1984a');
+
+    const entry1 = buildBibEntry({
+      citeKey: 'knuth1984',
+      entryType: 'book',
+      title: 'The TeXbook',
+      author: 'Donald E. Knuth',
+      year: '1984',
+      venue: 'Addison-Wesley',
+    });
+    let bibText = upsertBibEntryInText('', entry1);
+    expect(parseBibTeX(bibText)).toHaveLength(1);
+
+    const entry1Edited = buildBibEntry({
+      citeKey: 'knuth1984tex',
+      entryType: 'book',
+      title: 'The TeXbook (Revised)',
+      author: 'Donald E. Knuth',
+      year: '1986',
+      venue: 'Addison-Wesley',
+    });
+    bibText = upsertBibEntryInText(bibText, entry1Edited, 'knuth1984');
+    const parsed = parseBibTeX(bibText);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].citeKey).toBe('knuth1984tex');
+    expect(parsed[0].year).toBe('1986');
+
+    bibText = deleteBibEntryFromText(bibText, 'knuth1984tex');
+    expect(parseBibTeX(bibText)).toHaveLength(0);
   });
 });

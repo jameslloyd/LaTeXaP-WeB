@@ -3,6 +3,7 @@ import { Sparkles } from 'lucide-react';
 import type { LaTeXTemplate } from '@shared/types';
 
 const TEMPLATE_META: Array<Omit<LaTeXTemplate, 'source'>> = [
+  { id: 'minimal-blank', title: 'Minimal Blank Document', subtitle: 'Clean article starter ready for instant compilation', category: 'LaTeX3 Core', badge: 'Blank' },
   { id: 'apa7-student', title: 'APA 7th Student Paper', subtitle: 'Title page, double-spaced, APA citations', category: 'Academic Papers', badge: 'APA 7' },
   { id: 'ieee-conference', title: 'IEEE Conference', subtitle: 'Two-column IEEEtran-style layout', category: 'Academic Papers', badge: 'IEEE' },
   { id: 'acm-article', title: 'ACM acmart', subtitle: 'ACM proceedings two-column article', category: 'Academic Papers', badge: 'ACM' },

@@ -168,7 +168,7 @@ export class B2S3StorageProvider implements StorageProvider {
       return {
         connected: false,
         latencyMs: Math.max(1, Math.round(performance.now() - start)),
-        errorMessage: err instanceof Error ? err.message : 'Backblaze B2 connection failed',
+        errorMessage: err instanceof Error ? err.message : 'Cloud storage connection failed',
       };
     }
   }

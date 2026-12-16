@@ -27,16 +27,15 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { AlertCircle, AlertTriangle, Check, Moon, SpellCheck, Sun, Upload, Wand2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, BookOpen, Check, FileCode2, SpellCheck, Upload, Wand2 } from 'lucide-react';
 import type {
   BibEntry,
-  CustomFontRecord,
   DemystifiedDiagnostic,
   EditorInsertionRequest,
+  EditorThemeId,
   LaTeXDiagnostic,
   SpellingIssue,
 } from '@shared/types';
-import { EditorTypographyPopover } from './EditorTypographyPopover';
 
 interface LaTeXStreamState {
   inMath: boolean;
@@ -273,10 +272,10 @@ export interface LaTeXCodeEditorProps {
   activeFilePath: string;
   projectFiles: Record<string, string>;
   sourceText: string;
-  editorTheme: 'light' | 'dark';
+  isDirty?: boolean;
+  editorTheme: EditorThemeId;
   editorFontFamily: string;
   editorFontSize: number;
-  customFonts: CustomFontRecord[];
   diagnostics: LaTeXDiagnostic[];
   demystifiedDiagnostics: DemystifiedDiagnostic[];
   bibEntries: BibEntry[];
@@ -289,9 +288,6 @@ export interface LaTeXCodeEditorProps {
   onChangeFile: (path: string) => void;
   onCursorLineChange: (line: number) => void;
   onConsumePendingInsertion: () => void;
-  onChangeTheme: (theme: 'light' | 'dark') => void;
-  onChangeTypography: (family: string, size: number) => void;
-  onToggleSpellCheck: (enabled: boolean) => void;
   onApplySpellingSuggestion: (issue: SpellingIssue, replacement: string) => void;
   onIgnoreSpellingWord: (word: string) => void;
   onApplyFix: (diag: DemystifiedDiagnostic) => void;
@@ -304,10 +300,10 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
   activeFilePath,
   projectFiles,
   sourceText,
+  isDirty = false,
   editorTheme,
   editorFontFamily,
   editorFontSize,
-  customFonts,
   diagnostics,
   demystifiedDiagnostics,
   bibEntries,
@@ -320,9 +316,6 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
   onChangeFile,
   onCursorLineChange,
   onConsumePendingInsertion,
-  onChangeTheme,
-  onChangeTypography,
-  onToggleSpellCheck,
   onApplySpellingSuggestion,
   onIgnoreSpellingWord,
   onApplyFix,
@@ -336,31 +329,46 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
   const sourceRef = useRef(sourceText);
   const bibRef = useRef(bibEntries);
   const diagRef = useRef(diagnostics);
+  const onChangeSourceRef = useRef(onChangeSource);
+  const onCursorLineChangeRef = useRef(onCursorLineChange);
+  const onDropFigureRef = useRef(onDropFigure);
 
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [flashLine, setFlashLine] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const isEditingBib = activeFilePath.toLowerCase().endsWith('.bib');
+  const effectiveDiagnostics = useMemo(
+    () => (isEditingBib ? [] : diagnostics),
+    [diagnostics, isEditingBib]
+  );
+
   sourceRef.current = sourceText;
   bibRef.current = bibEntries;
-  diagRef.current = diagnostics;
+  diagRef.current = effectiveDiagnostics;
+  onChangeSourceRef.current = onChangeSource;
+  onCursorLineChangeRef.current = onCursorLineChange;
+  onDropFigureRef.current = onDropFigure;
 
   const editableFiles = useMemo(() => {
     const keys = Object.keys(projectFiles).filter(
       (k) => k.endsWith('.tex') || k.endsWith('.bib') || k.endsWith('.cls') || k.endsWith('.sty')
     );
-    return keys.length > 0 ? keys : ['main.tex'];
+    if (!keys.includes('main.tex')) keys.unshift('main.tex');
+    if (!keys.includes('references.bib')) keys.push('references.bib');
+    return Array.from(new Set(keys));
   }, [projectFiles]);
 
   const activeLineDiagnostic = useMemo(() => {
+    if (isEditingBib) return null;
     return demystifiedDiagnostics.find((d) => d.line === cursorPos.line) ?? null;
-  }, [cursorPos.line, demystifiedDiagnostics]);
+  }, [cursorPos.line, demystifiedDiagnostics, isEditingBib]);
 
   const activeSpellingIssue = useMemo(() => {
-    if (!proseSpellCheckEnabled) return null;
+    if (!proseSpellCheckEnabled || isEditingBib) return null;
     return spellingIssues.find((s) => s.line === cursorPos.line) ?? null;
-  }, [cursorPos.line, proseSpellCheckEnabled, spellingIssues]);
+  }, [cursorPos.line, isEditingBib, proseSpellCheckEnabled, spellingIssues]);
 
   // Dynamic completion source bound to latest sourceText & bibEntries
   const completionSource = useMemo(() => {
@@ -478,17 +486,35 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
           },
         ]),
         themeExt,
+        EditorView.domEventHandlers({
+          paste(event) {
+            const items = event.clipboardData?.items;
+            if (!items) return false;
+            const imageItem = Array.from(items).find((item) => item.type.startsWith('image/'));
+            if (!imageItem) return false;
+            const blob = imageItem.getAsFile();
+            if (!blob) return false;
+            event.preventDefault();
+            const now = new Date();
+            const pad = (n: number) => String(n).padStart(2, '0');
+            const ext = imageItem.type.includes('jpeg') ? 'jpg' : 'png';
+            const fileName = `pasted-figure-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`;
+            const namedFile = new File([blob], fileName, { type: blob.type || `image/${ext}` });
+            onDropFigureRef.current(namedFile);
+            return true;
+          },
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const nextText = update.state.doc.toString();
-            onChangeSource(nextText);
+            onChangeSourceRef.current(nextText);
           }
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head;
             const lineObj = update.state.doc.lineAt(head);
             const col = head - lineObj.from + 1;
             setCursorPos({ line: lineObj.number, col });
-            onCursorLineChange(lineObj.number);
+            onCursorLineChangeRef.current(lineObj.number);
           }
         }),
         EditorView.contentAttributes.of({
@@ -553,13 +579,13 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
     if (!view) return;
     view.dispatch({
       effects: setDecorationsEffect.of({
-        diagnostics,
-        spellingIssues,
-        proseSpellCheckEnabled,
+        diagnostics: effectiveDiagnostics,
+        spellingIssues: isEditingBib ? [] : spellingIssues,
+        proseSpellCheckEnabled: isEditingBib ? false : proseSpellCheckEnabled,
         flashLine,
       }),
     });
-  }, [diagnostics, spellingIssues, proseSpellCheckEnabled, flashLine]);
+  }, [effectiveDiagnostics, flashLine, isEditingBib, proseSpellCheckEnabled, spellingIssues]);
 
   // Consume pending insertion at caret
   useEffect(() => {
@@ -624,26 +650,38 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      {/* Editor Header Bar (36px) */}
+      {/* De-Duplicated Editor Header Bar (.tex / .bib buffer switcher synced with LaTeXaP v0.4.0) */}
       <div className="pane-header">
-        <div className="pane-header__left">
-          <label htmlFor="active-file-select" className="sr-only">
-            Active project file
-          </label>
-          <select
-            id="active-file-select"
-            className="select"
-            value={activeFilePath}
-            onChange={(e) => onChangeFile(e.target.value)}
-            style={{ width: 'auto', height: 24, padding: '0 8px', fontSize: 12, fontWeight: 600 }}
-          >
-            {editableFiles.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-          {!studentModeHideExpl3 && (
+        <div className="pane-header__left" style={{ gap: 6 }}>
+          <div role="tablist" aria-label="Editor file buffers" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {editableFiles.map((file) => {
+              const isBib = file.toLowerCase().endsWith('.bib');
+              const active = file === activeFilePath;
+              return (
+                <button
+                  key={file}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                  onClick={() => onChangeFile(file)}
+                  title={`Edit ${file}`}
+                >
+                  {isBib ? <BookOpen size={12} aria-hidden="true" /> : <FileCode2 size={12} aria-hidden="true" />}
+                  <span>
+                    {file}
+                    {isBib ? ` (${bibEntries.length})` : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {isDirty && (
+            <span className="pane-subtitle" style={{ fontWeight: 600 }}>
+              • Modified
+            </span>
+          )}
+          {!studentModeHideExpl3 && !isEditingBib && (
             <span className="pane-subtitle" aria-label="LaTeX3 expl3 syntax mode">
               • LaTeX3 / expl3
             </span>
@@ -651,53 +689,8 @@ export const LaTeXCodeEditor: React.FC<LaTeXCodeEditorProps> = ({
         </div>
 
         <div className="pane-header__right">
-          <button
-            type="button"
-            className={`btn btn-sm ${proseSpellCheckEnabled ? 'btn-primary' : ''}`}
-            aria-pressed={proseSpellCheckEnabled}
-            title="Toggle Prose Spellcheck (Mod+Alt+;)"
-            onClick={() => onToggleSpellCheck(!proseSpellCheckEnabled)}
-          >
-            <SpellCheck size={13} aria-hidden="true" />
-            <span>Spell</span>
-            {proseSpellCheckEnabled && spellingIssues.length > 0 && (
-              <span className="badge badge-warning" style={{ padding: '0 5px', fontSize: 10 }}>
-                {spellingIssues.length}
-              </span>
-            )}
-          </button>
-
-          <EditorTypographyPopover
-            fontFamily={editorFontFamily}
-            fontSize={editorFontSize}
-            customFonts={customFonts}
-            onChange={onChangeTypography}
-          />
-
-          <div className="segmented-control" role="group" aria-label="Editor surface theme">
-            <button
-              type="button"
-              className="segmented-control__btn"
-              aria-pressed={editorTheme === 'light'}
-              onClick={() => onChangeTheme('light')}
-            >
-              <Sun size={11} aria-hidden="true" />
-              Light
-            </button>
-            <button
-              type="button"
-              className="segmented-control__btn"
-              aria-pressed={editorTheme === 'dark'}
-              onClick={() => onChangeTheme('dark')}
-            >
-              <Moon size={11} aria-hidden="true" />
-              Dark
-            </button>
-          </div>
-
           <span
-            className="pane-subtitle"
-            style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}
+            className="hint-chip"
             aria-label={`Line ${cursorPos.line}, Column ${cursorPos.col}`}
           >
             Ln {cursorPos.line}, Col {cursorPos.col}

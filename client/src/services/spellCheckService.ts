@@ -81,7 +81,7 @@ const CORE_ACADEMIC_WORDS = new Set([
   'within', 'without', 'word', 'words', 'work', 'worker', 'workers', 'workflow', 'workflows',
   'workspace', 'workspaces', 'write', 'writer', 'writing', 'written', 'xparse', 'year', 'years', 'yet',
   'you', 'your', 'zero', 'zip',
-  'latexap', 'backblaze', 'crossref', 'arxiv', 'isbn', 'doi', 'bibtex', 'biblatex', 'pgfplots',
+  'latexap', 'crossref', 'arxiv', 'isbn', 'doi', 'bibtex', 'biblatex', 'pgfplots',
   'booktabs', 'siunitx', 'fontspec', 'beamer', 'tikz', 'wasm', 'http', 'https', 'json', 'pdf',
 ]);
 

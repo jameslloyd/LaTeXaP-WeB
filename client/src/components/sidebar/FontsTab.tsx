@@ -1,6 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { AlertCircle, Check, Plus, Settings2, Upload } from 'lucide-react';
-import type { CTANFontPreset, CustomFontRecord, LaTeXFontRole } from '@shared/types';
+import {
+  EDITOR_THEME_OPTIONS,
+  type CTANFontPreset,
+  type CustomFontRecord,
+  type EditorThemeId,
+  type LaTeXFontRole,
+} from '@shared/types';
 
 const CTAN_FONT_PRESETS: CTANFontPreset[] = [
   {
@@ -62,6 +68,13 @@ const CTAN_FONT_PRESETS: CTANFontPreset[] = [
 export interface FontsTabProps {
   customFonts: CustomFontRecord[];
   sourceText: string;
+  editorTheme: EditorThemeId;
+  editorFontFamily: string;
+  editorFontSize: number;
+  isEmphAliased: boolean;
+  onChangeEditorTheme: (theme: EditorThemeId) => void;
+  onChangeEditorTypography: (family: string, size: number) => void;
+  onToggleEmphAlias: () => void;
   onUploadFont: (file: File) => Promise<CustomFontRecord>;
   onApplyFontToDocument: (fontNameOrFile: string, role: LaTeXFontRole) => void;
   onInsertPackage: (packageName: string, options?: string) => void;
@@ -71,6 +84,13 @@ export interface FontsTabProps {
 export const FontsTab: React.FC<FontsTabProps> = ({
   customFonts,
   sourceText,
+  editorTheme,
+  editorFontFamily,
+  editorFontSize,
+  isEmphAliased,
+  onChangeEditorTheme,
+  onChangeEditorTypography,
+  onToggleEmphAlias,
   onUploadFont,
   onApplyFontToDocument,
   onInsertPackage,
@@ -102,12 +122,87 @@ export const FontsTab: React.FC<FontsTabProps> = ({
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <h2 className="sidebar-section-heading" style={{ margin: 0 }}>
-          Custom &amp; CTAN Fonts
+          Typography &amp; Themes
         </h2>
         <button type="button" className="btn btn-sm" onClick={onOpenFontManager}>
           <Settings2 size={12} aria-hidden="true" />
           Manager
         </button>
+      </div>
+
+      {/* Editor Appearance & Command Aliases (Synced with LaTeXaP v0.4.0) */}
+      <div className="studio-card" style={{ marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div>
+            <strong style={{ fontSize: 12 }}>Command Aliases</strong>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Force <code>\emph</code> to render as <code>\textit</code>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm ${isEmphAliased ? 'btn-primary' : ''}`}
+            aria-pressed={isEmphAliased}
+            onClick={onToggleEmphAlias}
+          >
+            {isEmphAliased ? 'Active' : 'Add'}
+          </button>
+        </div>
+      </div>
+
+      <div className="studio-card" style={{ marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <strong style={{ fontSize: 12 }}>Editor Theme</strong>
+          <select
+            aria-label="Sidebar editor theme selector"
+            className="select"
+            style={{ width: 'auto', height: 26, padding: '0 8px', fontSize: 11.5 }}
+            value={editorTheme}
+            onChange={(e) => onChangeEditorTheme(e.target.value as EditorThemeId)}
+          >
+            <optgroup label="Light Themes">
+              {EDITOR_THEME_OPTIONS.filter((t) => t.isLight).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Dark Themes">
+              {EDITOR_THEME_OPTIONS.filter((t) => !t.isLight).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+        </div>
+      </div>
+
+      <div className="studio-card" style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div>
+            <strong style={{ fontSize: 12 }}>Editor Font Size</strong>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{editorFontSize} pt</div>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={editorFontSize <= 10}
+              onClick={() => onChangeEditorTypography(editorFontFamily, Math.max(10, editorFontSize - 1))}
+            >
+              A−
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={editorFontSize >= 24}
+              onClick={() => onChangeEditorTypography(editorFontFamily, Math.min(24, editorFontSize + 1))}
+            >
+              A+
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Upload Dropzone */}

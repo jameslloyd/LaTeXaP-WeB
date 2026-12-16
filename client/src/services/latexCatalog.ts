@@ -7,7 +7,52 @@ import type {
 } from '@shared/types/index.js';
 import { AcademicSanitizer } from './academicToolsGenerator.js';
 
+export const EMPH_ALIAS_LINE = '\\let\\emph\\textit';
+
+export function isEmphAliasedInSource(source: string): boolean {
+  return /(?:^|\n)\s*\\let\\emph\\textit\b/.test(source);
+}
+
+export function toggleEmphAliasInSource(source: string, enable: boolean): string {
+  const already = isEmphAliasedInSource(source);
+  if (enable) {
+    if (already) return source;
+    const docBeginIdx = source.indexOf('\\begin{document}');
+    if (docBeginIdx >= 0) {
+      return `${source.slice(0, docBeginIdx)}${EMPH_ALIAS_LINE}\n${source.slice(docBeginIdx)}`;
+    }
+    return `${EMPH_ALIAS_LINE}\n${source}`;
+  }
+  return source.replace(/(?:^|\n)[ \t]*\\let\\emph\\textit[ \t]*(?=\n|$)/g, (match) =>
+    match.startsWith('\n') ? '' : ''
+  ).replace(/^\n/, '');
+}
+
 export const LATEX_TEMPLATES: LaTeXTemplate[] = [
+  {
+    id: 'minimal-blank',
+    title: 'Minimal Blank Document',
+    subtitle: 'Clean article starter ready for instant compilation',
+    category: 'LaTeX3 Core',
+    badge: 'Blank',
+    source: `\\documentclass{article}
+\\usepackage{graphicx}
+
+\\title{Untitled Document}
+\\author{Author}
+\\date{\\today}
+
+\\begin{document}
+
+\\maketitle
+
+\\section{Introduction}
+
+Start writing your document here.
+
+\\end{document}
+`,
+  },
   {
     id: 'expl3-showcase',
     title: 'LaTeX3 (expl3 + xparse) Showcase',
@@ -405,7 +450,7 @@ def implicit_euler(y0, h, steps):
 \\begin{frame}{System Pillars}
 \\begin{itemize}
   \\item Multi-user Google Authentication with HttpOnly JWT sessions
-  \\item Backblaze B2 cloud project storage with immutable snapshots
+  \\item Cloud project storage with immutable version snapshots
   \\item Client-side Browser Web Worker PDF rendering and SyncTeX
 \\end{itemize}
 \\end{frame}

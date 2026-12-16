@@ -6,6 +6,7 @@ export interface RubricTargetsPopoverProps {
   open: boolean;
   stats: AcademicDocumentStats;
   targets: RubricTargetConfig;
+  placement?: 'top' | 'bottom';
   onClose: () => void;
   onSaveTargets: (targets: RubricTargetConfig) => Promise<void>;
 }
@@ -14,6 +15,7 @@ export const RubricTargetsPopover: React.FC<RubricTargetsPopoverProps> = ({
   open,
   stats,
   targets,
+  placement = 'top',
   onClose,
   onSaveTargets,
 }) => {
@@ -61,12 +63,22 @@ export const RubricTargetsPopover: React.FC<RubricTargetsPopoverProps> = ({
       aria-modal="false"
       aria-labelledby="rubric-popover-title"
       className="popover-panel"
-      style={{
-        top: 'auto',
-        bottom: 'calc(100% + 6px)',
-        right: 12,
-        width: 310,
-      }}
+      style={
+        placement === 'bottom'
+          ? {
+              top: 'calc(100% + 6px)',
+              bottom: 'auto',
+              left: 0,
+              right: 'auto',
+              width: 310,
+            }
+          : {
+              top: 'auto',
+              bottom: 'calc(100% + 6px)',
+              right: 12,
+              width: 310,
+            }
+      }
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
         <strong id="rubric-popover-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

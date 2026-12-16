@@ -17,6 +17,7 @@ import type {
   DemystifiedDiagnostic,
   DocumentOutlineItem,
   EditorInsertionRequest,
+  EditorThemeId,
   FigureInsertConfig,
   LaTeXDiagnostic,
   LaTeXFontRole,
@@ -44,10 +45,20 @@ import {
   generateBooktabsTable,
 } from '../services/academicToolsGenerator.js';
 import { ApiHttpError, apiClient, ProjectConflictError } from '../services/apiClient.js';
-import { formatCitationCommand, parseBibTeX } from '../services/bibliographyParser.js';
+import {
+  deleteBibEntryFromText,
+  formatCitationCommand,
+  parseBibTeX,
+  upsertBibEntryInText,
+} from '../services/bibliographyParser.js';
 import { analyzeContext, demystifyDiagnostics } from '../services/contextSuggestions.js';
 import { computeAcademicStatistics, lintExpl3 } from '../services/expl3Linter.js';
-import { generatePaperSetupDocument, LATEX_TEMPLATES } from '../services/latexCatalog.js';
+import {
+  generatePaperSetupDocument,
+  isEmphAliasedInSource,
+  LATEX_TEMPLATES,
+  toggleEmphAliasInSource,
+} from '../services/latexCatalog.js';
 import { parseDocumentOutline } from '../services/outlineParser.js';
 import { checkProseSpelling } from '../services/spellCheckService.js';
 import { buildSubmissionZipBundle } from '../services/submissionExport.js';
@@ -62,7 +73,7 @@ export interface WorkspaceStore {
   loginWithDevPersona(email: string, name?: string): Promise<void>;
   logout(): Promise<void>;
 
-  // Multi-Project B2 Workspace & Snapshots
+  // Multi-Project Cloud Workspace & Snapshots
   projects: AcademicProjectDescriptor[];
   activeProject: AcademicProjectDescriptor | null;
   projectFiles: Record<string, string>;
@@ -91,9 +102,11 @@ export interface WorkspaceStore {
   managedBibContent: string;
   cursorLine: number;
   autoCompileEnabled: boolean;
-  editorTheme: 'light' | 'dark';
+  fastDraftMode: boolean;
+  editorTheme: EditorThemeId;
   editorFontFamily: string;
   editorFontSize: number;
+  isEmphAliased: boolean;
   compilationState: CompilationState;
   pdfBytes: Uint8Array | null;
   synctexData: SyncTeXData | null;
@@ -111,8 +124,12 @@ export interface WorkspaceStore {
   setActiveFilePath(path: string): void;
   setCursorLine(line: number): void;
   setAutoCompileEnabled(enabled: boolean): void;
-  setEditorTheme(theme: 'light' | 'dark'): void;
+  setFastDraftMode(enabled: boolean): void;
+  setEditorTheme(theme: EditorThemeId): void;
   setEditorTypography(family: string, size: number): void;
+  toggleEmphToTextitAlias(enable?: boolean): void;
+  createNewBlankDocument(): void;
+  openLocalTexFile(file: File): Promise<void>;
   compileNow(): Promise<void>;
   triggerForwardSync(line?: number): void;
   triggerBackwardSync(page: number, xPt: number, yTopPt: number): void;
@@ -136,6 +153,8 @@ export interface WorkspaceStore {
   searchCitations(query: string): Promise<void>;
   lookupCitationByIdentifier(identifier: string): Promise<void>;
   importBibEntry(entry: BibEntry): void;
+  saveBibEntry(entry: BibEntry, originalKey?: string | null): void;
+  deleteBibEntry(citeKey: string): void;
   importBibFile(file: File): Promise<void>;
   insertFormattedCitation(entry: BibEntry, style: CitationCommandStyle, pageLocator?: string): void;
   applyBibliographyStyle(style: BibliographyStylePreset): void;
@@ -167,7 +186,58 @@ const DEFAULT_RUBRIC: RubricTargetConfig = {
   studentModeHideExpl3: false,
 };
 
-const DEFAULT_SAMPLE_TEX = LATEX_TEMPLATES[0].source;
+const DEFAULT_SAMPLE_TEX =
+  LATEX_TEMPLATES.find((t) => t.id === 'expl3-showcase')?.source ?? LATEX_TEMPLATES[0].source;
+const MINIMAL_BLANK_TEX =
+  LATEX_TEMPLATES.find((t) => t.id === 'minimal-blank')?.source ?? DEFAULT_SAMPLE_TEX;
+
+const VALID_EDITOR_THEMES = new Set<EditorThemeId>([
+  'studioLight',
+  'solarizedLight',
+  'sepiaPaper',
+  'studioDark',
+  'dracula',
+  'monokai',
+  'nord',
+  'solarizedDark',
+]);
+
+function readInitialEditorTheme(): EditorThemeId {
+  if (typeof window === 'undefined') return 'studioDark';
+  try {
+    const raw = window.localStorage.getItem('latexap.editorTheme');
+    if (raw === 'light') return 'studioLight';
+    if (raw === 'dark') return 'studioDark';
+    if (raw && VALID_EDITOR_THEMES.has(raw as EditorThemeId)) {
+      return raw as EditorThemeId;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'studioDark';
+}
+
+function readInitialFontSize(): number {
+  if (typeof window === 'undefined') return 14;
+  try {
+    const raw = Number(window.localStorage.getItem('latexap.editorFontSize'));
+    if (Number.isFinite(raw) && raw >= 10 && raw <= 24) return Math.round(raw);
+  } catch {
+    // ignore
+  }
+  return 14;
+}
+
+function readInitialFontFamily(): string {
+  if (typeof window === 'undefined') return '"JetBrains Mono", "SF Mono", Menlo, monospace';
+  try {
+    const raw = window.localStorage.getItem('latexap.editorFontFamily');
+    if (raw && raw.trim()) return raw;
+  } catch {
+    // ignore
+  }
+  return '"JetBrains Mono", "SF Mono", Menlo, monospace';
+}
 
 function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -213,9 +283,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const [activeFilePath, setActiveFilePathState] = useState<string>('main.tex');
   const [cursorLine, setCursorLine] = useState<number>(1);
   const [autoCompileEnabled, setAutoCompileEnabled] = useState<boolean>(true);
-  const [editorTheme, setEditorTheme] = useState<'light' | 'dark'>('light');
-  const [editorFontFamily, setEditorFontFamily] = useState<string>('JetBrains Mono');
-  const [editorFontSize, setEditorFontSize] = useState<number>(14);
+  const [fastDraftMode, setFastDraftMode] = useState<boolean>(false);
+  const [editorTheme, setEditorThemeState] = useState<EditorThemeId>(readInitialEditorTheme);
+  const [editorFontFamily, setEditorFontFamily] = useState<string>(readInitialFontFamily);
+  const [editorFontSize, setEditorFontSize] = useState<number>(readInitialFontSize);
   const [compilationState, setCompilationState] = useState<CompilationState>({ status: 'idle' });
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [synctexData, setSynctexData] = useState<SyncTeXData | null>(null);
@@ -254,7 +325,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const surfaceSessionExpiryIf401 = useCallback((err: unknown) => {
     if (err instanceof ApiHttpError && err.status === 401) {
       setAuthError(
-        'Your Google session expired. Typing & local preview continue working. Sign in again to resume Backblaze B2 sync.'
+        'Your Google session expired. Typing & local preview continue working. Sign in again to resume cloud sync.'
       );
     }
   }, []);
@@ -272,6 +343,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   );
 
   // Derived academic & diagnostic models
+  const isEmphAliased = useMemo(() => isEmphAliasedInSource(mainTexContent), [mainTexContent]);
   const bibEntries = useMemo(() => parseBibTeX(managedBibContent), [managedBibContent]);
   const outlineItems = useMemo(() => parseDocumentOutline(mainTexContent), [mainTexContent]);
   const expl3Diagnostics = useMemo(
@@ -384,6 +456,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         files: projectFiles,
         binaryAssets: binaryCacheRef.current,
         customFonts: stagedFonts,
+        fastDraftMode,
       });
 
       if (isStale) return;
@@ -412,7 +485,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       setTexLogText(err instanceof Error ? err.message : 'Compilation failed');
       setCompilationState({ status: 'failed', errorCount: 1 });
     }
-  }, [customFonts, mainTexContent, managedBibContent, projectFiles]);
+  }, [customFonts, fastDraftMode, mainTexContent, managedBibContent, projectFiles]);
 
   // Debounced auto-compile (450ms)
   useEffect(() => {
@@ -450,10 +523,59 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     setActiveFilePathState(path);
   }, []);
 
-  const setEditorTypography = useCallback((family: string, size: number) => {
-    setEditorFontFamily(family);
-    setEditorFontSize(Math.min(24, Math.max(10, Math.round(size))));
+  const setEditorTheme = useCallback((theme: EditorThemeId) => {
+    setEditorThemeState(theme);
+    try {
+      window.localStorage.setItem('latexap.editorTheme', theme);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
+
+  const setEditorTypography = useCallback((family: string, size: number) => {
+    const clamped = Math.min(24, Math.max(10, Math.round(size)));
+    setEditorFontFamily(family);
+    setEditorFontSize(clamped);
+    try {
+      window.localStorage.setItem('latexap.editorFontFamily', family);
+      window.localStorage.setItem('latexap.editorFontSize', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleEmphToTextitAlias = useCallback((enable?: boolean) => {
+    setProjectFiles((prev) => {
+      const main = prev['main.tex'] ?? '';
+      const nextEnable = enable ?? !isEmphAliasedInSource(main);
+      const updated = toggleEmphAliasInSource(main, nextEnable);
+      if (updated === main) return prev;
+      return { ...prev, 'main.tex': updated };
+    });
+    setIsDirty(true);
+  }, []);
+
+  const createNewBlankDocument = useCallback(() => {
+    setProjectFiles((prev) => ({
+      ...prev,
+      'main.tex': MINIMAL_BLANK_TEX,
+    }));
+    setActiveFilePathState('main.tex');
+    setIsDirty(true);
+  }, []);
+
+  const openLocalTexFile = useCallback(async (file: File) => {
+    const text = await file.text();
+    const targetName = file.name.toLowerCase().endsWith('.bib')
+      ? activeProject?.bibFile ?? 'references.bib'
+      : 'main.tex';
+    setProjectFiles((prev) => ({
+      ...prev,
+      [targetName]: text,
+    }));
+    setActiveFilePathState(targetName);
+    setIsDirty(true);
+  }, [activeProject]);
 
   const jumpToSourceLine = useCallback((line: number) => {
     const safeLine = Math.max(1, line);
@@ -701,7 +823,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
           return;
         }
         if (err instanceof ApiHttpError && err.status === 401) {
-          setAuthError('Your Google session expired. Typing & local preview continue working. Sign in again to resume Backblaze B2 sync.');
+          setAuthError('Your Google session expired. Typing & local preview continue working. Sign in again to resume cloud sync.');
         }
         setSyncState('error');
         throw err;
@@ -834,8 +956,23 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const importBibEntry = useCallback(
     (entry: BibEntry) => {
-      const current = managedBibContent.trim();
-      const updated = current ? `${current}\n\n${entry.rawBibTeX}\n` : `${entry.rawBibTeX}\n`;
+      const updated = upsertBibEntryInText(managedBibContent, entry, entry.citeKey);
+      setManagedBibContent(updated);
+    },
+    [managedBibContent, setManagedBibContent]
+  );
+
+  const saveBibEntry = useCallback(
+    (entry: BibEntry, originalKey?: string | null) => {
+      const updated = upsertBibEntryInText(managedBibContent, entry, originalKey);
+      setManagedBibContent(updated);
+    },
+    [managedBibContent, setManagedBibContent]
+  );
+
+  const deleteBibEntry = useCallback(
+    (citeKey: string) => {
+      const updated = deleteBibEntryFromText(managedBibContent, citeKey);
       setManagedBibContent(updated);
     },
     [managedBibContent, setManagedBibContent]
@@ -1241,9 +1378,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       managedBibContent,
       cursorLine,
       autoCompileEnabled,
+      fastDraftMode,
       editorTheme,
       editorFontFamily,
       editorFontSize,
+      isEmphAliased,
       compilationState,
       pdfBytes,
       synctexData,
@@ -1260,8 +1399,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       setActiveFilePath,
       setCursorLine,
       setAutoCompileEnabled,
+      setFastDraftMode,
       setEditorTheme,
       setEditorTypography,
+      toggleEmphToTextitAlias,
+      createNewBlankDocument,
+      openLocalTexFile,
       compileNow,
       triggerForwardSync,
       triggerBackwardSync,
@@ -1282,6 +1425,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       searchCitations,
       lookupCitationByIdentifier,
       importBibEntry,
+      saveBibEntry,
+      deleteBibEntry,
       importBibFile,
       insertFormattedCitation,
       applyBibliographyStyle,
@@ -1325,10 +1470,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       conflictInfo,
       consumePendingInsertion,
       contextAdvice,
+      createNewBlankDocument,
       createProject,
       currentUser,
       cursorLine,
       customFonts,
+      deleteBibEntry,
       deleteCustomFont,
       deleteProject,
       demystifiedDiagnostics,
@@ -1339,6 +1486,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       editorTheme,
       exportCompiledPDF,
       exportSubmissionZip,
+      fastDraftMode,
       forwardSyncBox,
       ignoreSpellingWord,
       importBibEntry,
@@ -1349,6 +1497,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       insertSpreadsheetTable,
       insertTextAtCaret,
       isDirty,
+      isEmphAliased,
       isSearchingCitations,
       jumpToSourceLine,
       loadProjects,
@@ -1358,6 +1507,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       logout,
       lookupCitationByIdentifier,
       managedBibContent,
+      openLocalTexFile,
       outlineItems,
       pdfBytes,
       pendingInsertion,
@@ -1372,11 +1522,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       resolveConflict,
       restoreSnapshot,
       rubricTargets,
+      saveBibEntry,
       saveProject,
       searchCitations,
       selectedBibliographyStyle,
       selectedCitationStyle,
       setActiveFilePath,
+      setEditorTheme,
       setEditorTypography,
       setManagedBibContent,
       setSourceText,
@@ -1389,6 +1541,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       synctexData,
       testStorageConnection,
       texLogText,
+      toggleEmphToTextitAlias,
       toggleProseSpellCheck,
       triggerBackwardSync,
       triggerForwardSync,

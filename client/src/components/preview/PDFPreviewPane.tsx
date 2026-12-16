@@ -5,25 +5,22 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  Download,
   FileText,
   Loader2,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
-import type { CompilationState, SyncTeXBox } from '@shared/types';
+import type { CompilationState, PdfZoomMode, SyncTeXBox } from '@shared/types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-
-type ZoomMode = number | 'fit-width' | 'fit-page';
 
 export interface PDFPreviewPaneProps {
   pdfBytes: Uint8Array | null;
   compilationState: CompilationState;
-  autoCompileEnabled: boolean;
+  fastDraftMode: boolean;
+  zoomMode: PdfZoomMode;
   forwardSyncBox: { box: SyncTeXBox; nonce: number } | null;
+  onChangeZoomMode: (mode: PdfZoomMode) => void;
+  onEffectiveScaleChange: (scale: number) => void;
   onBackwardSync: (page: number, xPt: number, yTopPt: number) => void;
-  onExportPDF: () => void;
   onCompileNow: () => void;
 }
 
@@ -36,10 +33,12 @@ interface RenderedPageMeta {
 export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
   pdfBytes,
   compilationState,
-  autoCompileEnabled,
+  fastDraftMode,
+  zoomMode,
   forwardSyncBox,
+  onChangeZoomMode,
+  onEffectiveScaleChange,
   onBackwardSync,
-  onExportPDF,
   onCompileNow,
 }) => {
   const wellRef = useRef<HTMLDivElement | null>(null);
@@ -51,7 +50,6 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
   const [pagesMeta, setPagesMeta] = useState<RenderedPageMeta[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState('1');
-  const [zoomMode, setZoomMode] = useState<ZoomMode>(1.0);
   const [wellSize, setWellSize] = useState({ width: 560, height: 720 });
   const [renderError, setRenderError] = useState<string | null>(null);
   const [activeSyncHighlight, setActiveSyncHighlight] = useState<SyncTeXBox | null>(null);
@@ -86,6 +84,10 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
     return zoomMode;
   }, [pagesMeta, wellSize.height, wellSize.width, zoomMode]);
 
+  useEffect(() => {
+    onEffectiveScaleChange(effectiveScale);
+  }, [effectiveScale, onEffectiveScaleChange]);
+
   // Load PDF document when pdfBytes updates (preserving scroll position)
   useEffect(() => {
     if (!pdfBytes || pdfBytes.byteLength === 0) {
@@ -101,7 +103,6 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
 
     (async () => {
       try {
-        // Defensive copy so worker/transfer never mutates store's Uint8Array
         const copy = new Uint8Array(pdfBytes);
         const loadingTask = pdfjsLib.getDocument({ data: copy });
         const doc = await loadingTask.promise;
@@ -264,146 +265,86 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoomMode(Number(Math.min(2.5, Math.max(0.4, effectiveScale + delta)).toFixed(2)));
+    onChangeZoomMode(Number(Math.min(2.5, Math.max(0.4, effectiveScale + delta)).toFixed(2)));
   };
 
   const isStale = compilationState.status === 'failed' && Boolean(pdfBytes);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      {/* Preview Header Bar (36px) */}
+      {/* De-Duplicated Preview Header Bar (Synced with LaTeXaP v0.4.0) */}
       <div className="pane-header">
         <div className="pane-header__left">
-          <span className="pane-title">Live PDF Preview</span>
-          {autoCompileEnabled && (
-            <span className="badge badge-success" style={{ fontSize: 10.5 }}>
-              Auto-Compile Active
-            </span>
-          )}
-          <span className="pane-subtitle" style={{ fontSize: 11 }}>
-            Ctrl/Cmd+Click PDF to jump to line
+          <span className="pane-title">
+            Live PDF Preview
+            {numPages > 0 ? ` (${numPages} ${numPages === 1 ? 'page' : 'pages'})` : ''}
+            {fastDraftMode ? ' • DRAFT' : ''}
           </span>
         </div>
 
         <div className="pane-header__right">
-          {/* Page Navigation */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <button
-              type="button"
-              className="btn btn-icon btn-sm"
-              aria-label="Previous PDF page"
-              disabled={currentPage <= 1 || numPages === 0}
-              onClick={() => scrollToPage(currentPage - 1)}
-            >
-              <ChevronLeft size={14} aria-hidden="true" />
-            </button>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5 }}>
-              <label htmlFor="pdf-page-jump-input" className="sr-only">
-                Current PDF page
-              </label>
-              <input
-                id="pdf-page-jump-input"
-                type="text"
-                inputMode="numeric"
-                value={pageInput}
-                disabled={numPages === 0}
-                onChange={(e) => setPageInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+          {numPages > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                className="btn btn-icon btn-sm btn-ghost"
+                aria-label="Previous PDF page"
+                disabled={currentPage <= 1}
+                onClick={() => scrollToPage(currentPage - 1)}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5 }}>
+                <label htmlFor="pdf-page-jump-input" className="sr-only">
+                  Current PDF page
+                </label>
+                <input
+                  id="pdf-page-jump-input"
+                  type="text"
+                  inputMode="numeric"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const parsed = Number.parseInt(pageInput, 10);
+                      if (!Number.isNaN(parsed)) scrollToPage(parsed);
+                    }
+                  }}
+                  onBlur={() => {
                     const parsed = Number.parseInt(pageInput, 10);
                     if (!Number.isNaN(parsed)) scrollToPage(parsed);
-                  }
-                }}
-                onBlur={() => {
-                  const parsed = Number.parseInt(pageInput, 10);
-                  if (!Number.isNaN(parsed)) scrollToPage(parsed);
-                  else setPageInput(String(currentPage));
-                }}
-                style={{
-                  width: 34,
-                  height: 22,
-                  textAlign: 'center',
-                  borderRadius: 4,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-surface-subtle)',
-                  fontSize: 11.5,
-                }}
-              />
-              <span className="pane-subtitle">/ {numPages || 0}</span>
-            </span>
-            <button
-              type="button"
-              className="btn btn-icon btn-sm"
-              aria-label="Next PDF page"
-              disabled={currentPage >= numPages || numPages === 0}
-              onClick={() => scrollToPage(currentPage + 1)}
-            >
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          </div>
+                    else setPageInput(String(currentPage));
+                  }}
+                  style={{
+                    width: 32,
+                    height: 22,
+                    textAlign: 'center',
+                    borderRadius: 4,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-surface-subtle)',
+                    fontSize: 11.5,
+                  }}
+                />
+                <span className="pane-subtitle">/ {numPages}</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-icon btn-sm btn-ghost"
+                aria-label="Next PDF page"
+                disabled={currentPage >= numPages}
+                onClick={() => scrollToPage(currentPage + 1)}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
-          {/* Zoom Controls */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-            <button
-              type="button"
-              className="btn btn-icon btn-sm"
-              aria-label="Zoom out PDF"
-              onClick={() => setZoomMode(Number(Math.max(0.4, effectiveScale - 0.15).toFixed(2)))}
-            >
-              <ZoomOut size={13} aria-hidden="true" />
-            </button>
-            <label htmlFor="pdf-zoom-select" className="sr-only">
-              PDF zoom level
-            </label>
-            <select
-              id="pdf-zoom-select"
-              className="select"
-              value={typeof zoomMode === 'string' ? zoomMode : String(Math.round(effectiveScale * 100))}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v === 'fit-width' || v === 'fit-page') {
-                  setZoomMode(v);
-                } else {
-                  setZoomMode(Number(v) / 100);
-                }
-              }}
-              style={{ width: 'auto', height: 24, padding: '0 6px', fontSize: 11.5 }}
-            >
-              <option value="50">50%</option>
-              <option value="75">75%</option>
-              <option value="100">100%</option>
-              <option value="125">125%</option>
-              <option value="150">150%</option>
-              <option value="200">200%</option>
-              <option value="fit-width">Fit Width</option>
-              <option value="fit-page">Fit Page</option>
-              {typeof zoomMode === 'number' &&
-                ![50, 75, 100, 125, 150, 200].includes(Math.round(effectiveScale * 100)) && (
-                  <option value={String(Math.round(effectiveScale * 100))}>
-                    {Math.round(effectiveScale * 100)}%
-                  </option>
-                )}
-            </select>
-            <button
-              type="button"
-              className="btn btn-icon btn-sm"
-              aria-label="Zoom in PDF"
-              onClick={() => setZoomMode(Number(Math.min(2.5, effectiveScale + 0.15).toFixed(2)))}
-            >
-              <ZoomIn size={13} aria-hidden="true" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-icon btn-sm"
-            aria-label="Download compiled PDF"
-            title="Download Compiled PDF (Mod+Shift+E)"
-            disabled={!pdfBytes}
-            onClick={onExportPDF}
+          <span
+            className="hint-chip"
+            title="Hold Ctrl (Windows/Linux) or Cmd (macOS) and click any line in the PDF to jump to source"
           >
-            <Download size={13} aria-hidden="true" />
-          </button>
+            Ctrl+Click = SyncTeX
+          </span>
         </div>
       </div>
 
@@ -432,7 +373,7 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
       <div
         ref={wellRef}
         className="pdf-preview-well"
-        onScroll={handleWheelScrollAndSpy(handleWellScroll)}
+        onScroll={handleWellScroll}
         onWheel={handleWheelZoom}
       >
         {!pdfBytes && (
@@ -446,10 +387,10 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
                   aria-hidden="true"
                 />
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                  Compiling LaTeX3 document in Browser (WASM)...
+                  Compiling LaTeX3 document in Browser...
                 </div>
                 <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-                  Generating real PDF pages, SyncTeX coordinates, and TeX diagnostics locally.
+                  Generating live PDF pages, SyncTeX coordinates, and TeX diagnostics locally.
                 </p>
               </>
             ) : (
@@ -525,7 +466,3 @@ export const PDFPreviewPane: React.FC<PDFPreviewPaneProps> = ({
     </div>
   );
 };
-
-function handleWheelScrollAndSpy(onScroll: () => void) {
-  return () => onScroll();
-}

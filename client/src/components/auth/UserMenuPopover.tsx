@@ -196,10 +196,10 @@ export const UserMenuPopover: React.FC<UserMenuPopoverProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Cloud size={14} aria-hidden="true" />
-              Backblaze B2 Storage
+              Workspace Storage
             </span>
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {storageStatus?.storageDriver === 'b2' ? 'B2 Cloud' : 'Local Fallback'} ({syncState})
+              {storageStatus?.connected ? 'Synced' : 'Offline'} ({syncState === 'offline-fallback' ? 'ready' : syncState})
             </span>
           </button>
 
@@ -267,7 +267,7 @@ export const UserMenuPopover: React.FC<UserMenuPopoverProps> = ({
               }}
             >
               <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8 }}>
-                Save project to Backblaze B2 before signing out?
+                Save project changes before signing out?
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <button

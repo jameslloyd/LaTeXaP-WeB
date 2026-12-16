@@ -19,6 +19,7 @@ import type {
   CitationCommandStyle,
   CustomFontRecord,
   DocumentOutlineItem,
+  EditorThemeId,
   LaTeXFontRole,
   StorageStatusInfo,
 } from '@shared/types';
@@ -56,6 +57,13 @@ export interface SidebarPanelProps {
   isSearchingCitations: boolean;
   selectedBibliographyStyle: BibliographyStylePreset;
   studentModeHideExpl3: boolean;
+  editorTheme: EditorThemeId;
+  editorFontFamily: string;
+  editorFontSize: number;
+  isEmphAliased: boolean;
+  onChangeEditorTheme: (theme: EditorThemeId) => void;
+  onChangeEditorTypography: (family: string, size: number) => void;
+  onToggleEmphAlias: () => void;
   onSelectTab: (tab: SidebarTabId) => void;
   onSwitchProject: (slug: string) => Promise<void>;
   onSaveAndSwitchProject: (slug: string) => Promise<void>;
@@ -72,6 +80,10 @@ export interface SidebarPanelProps {
   onLookupIdentifier: (id: string) => Promise<void>;
   onImportBibEntry: (entry: BibEntry) => void;
   onImportBibFile: (file: File) => Promise<void>;
+  onOpenNewBibEntry: () => void;
+  onEditBibEntry: (entry: BibEntry) => void;
+  onDeleteBibEntry: (citeKey: string) => void;
+  onOpenRawBibInEditor: () => void;
   onInsertCitation: (entry: BibEntry, style: CitationCommandStyle, locator?: string) => void;
   onInsertText: (text: string, backtrackOffset?: number) => void;
   onApplyTemplate: (templateId: string) => void;
@@ -94,6 +106,13 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   isSearchingCitations,
   selectedBibliographyStyle,
   studentModeHideExpl3,
+  editorTheme,
+  editorFontFamily,
+  editorFontSize,
+  isEmphAliased,
+  onChangeEditorTheme,
+  onChangeEditorTypography,
+  onToggleEmphAlias,
   onSelectTab,
   onSwitchProject,
   onSaveAndSwitchProject,
@@ -110,6 +129,10 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   onLookupIdentifier,
   onImportBibEntry,
   onImportBibFile,
+  onOpenNewBibEntry,
+  onEditBibEntry,
+  onDeleteBibEntry,
+  onOpenRawBibInEditor,
   onInsertCitation,
   onInsertText,
   onApplyTemplate,
@@ -139,24 +162,24 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
       style={{ width }}
     >
       {/* Pinned Cloud Workspace & Project Switcher */}
-      <nav aria-label="B2 Projects" className="sidebar-workspace-strip">
+      <nav aria-label="Cloud Projects" className="sidebar-workspace-strip">
         <div className="sidebar-workspace-strip__row">
           <span
-            className={`badge ${storageStatus?.storageDriver === 'b2' ? 'badge-success' : 'badge-neutral'}`}
+            className={`badge ${storageStatus?.connected === false ? 'badge-neutral' : 'badge-success'}`}
             style={{ fontSize: 10.5 }}
           >
-            {storageStatus?.storageDriver === 'b2' ? (
-              <Cloud size={11} aria-hidden="true" />
-            ) : (
+            {storageStatus?.connected === false ? (
               <CloudOff size={11} aria-hidden="true" />
+            ) : (
+              <Cloud size={11} aria-hidden="true" />
             )}
-            {storageStatus?.storageDriver === 'b2' ? 'B2 Cloud' : 'Local Fallback'}
+            {storageStatus?.connected === false ? 'Offline' : 'Cloud Workspace'}
           </span>
           <button
             type="button"
             className="btn btn-icon btn-sm btn-ghost"
-            aria-label="Backblaze B2 Storage Settings"
-            title="Backblaze B2 Storage Settings"
+            aria-label="Workspace Storage Settings"
+            title="Workspace Storage Settings"
             onClick={onOpenStorageModal}
           >
             <Settings size={13} aria-hidden="true" />
@@ -165,7 +188,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
 
         <div>
           <label htmlFor="sidebar-project-switcher" className="sr-only">
-            Switch active B2 project
+            Switch active project
           </label>
           <select
             id="sidebar-project-switcher"
@@ -325,6 +348,13 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
           <FontsTab
             customFonts={customFonts}
             sourceText={sourceText}
+            editorTheme={editorTheme}
+            editorFontFamily={editorFontFamily}
+            editorFontSize={editorFontSize}
+            isEmphAliased={isEmphAliased}
+            onChangeEditorTheme={onChangeEditorTheme}
+            onChangeEditorTypography={onChangeEditorTypography}
+            onToggleEmphAlias={onToggleEmphAlias}
             onUploadFont={onUploadFont}
             onApplyFontToDocument={onApplyFontToDocument}
             onInsertPackage={onInsertPackage}
@@ -343,6 +373,10 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             onLookupIdentifier={onLookupIdentifier}
             onImportBibEntry={onImportBibEntry}
             onImportBibFile={onImportBibFile}
+            onOpenNewBibEntry={onOpenNewBibEntry}
+            onEditBibEntry={onEditBibEntry}
+            onDeleteBibEntry={onDeleteBibEntry}
+            onOpenRawBibInEditor={onOpenRawBibInEditor}
             onInsertCitation={onInsertCitation}
             onInsertText={onInsertText}
           />

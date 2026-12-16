@@ -177,7 +177,7 @@ export const FontManagerModal: React.FC<FontManagerModalProps> = ({
 
             {customFonts.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 6 }}>
-                No custom fonts uploaded yet. Imported fonts sync to your Backblaze B2 library and work in client-side PDF builds.
+                No custom fonts uploaded yet. Imported fonts sync to your cloud library and work in client-side PDF builds.
               </div>
             ) : (
               customFonts.map((font) => (

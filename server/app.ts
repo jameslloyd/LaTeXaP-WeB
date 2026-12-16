@@ -7,11 +7,13 @@ import { createRequireAuth } from './middleware/authMiddleware.js';
 import { errorMiddleware } from './middleware/errorMiddleware.js';
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createCitationRouter } from './routes/citationRoutes.js';
+import { createDesktopRouter } from './routes/desktopRoutes.js';
 import { createFontRouter } from './routes/fontRoutes.js';
 import { createProjectRouter } from './routes/projectRoutes.js';
 import { AuthService, type GoogleTokenVerifier } from './services/authService.js';
 import { CitationProxyService, type FetchImpl } from './services/citationProxyService.js';
 import { FontStorageService } from './services/fontStorageService.js';
+import { GithubDesktopService } from './services/githubDesktopService.js';
 import { ProjectService } from './services/projectService.js';
 import { B2S3StorageProvider } from './services/storage/b2S3StorageProvider.js';
 import { LocalStorageProvider } from './services/storage/localStorageProvider.js';
@@ -22,6 +24,7 @@ export interface AppDependencies {
   storageProvider?: StorageProvider;
   googleVerifier?: GoogleTokenVerifier;
   citationFetch?: FetchImpl;
+  desktopFetch?: FetchImpl;
   clientDistDir?: string;
 }
 
@@ -56,6 +59,11 @@ export function createApp(deps: AppDependencies = {}): {
   const projectService = new ProjectService(storageProvider);
   const fontService = new FontStorageService(storageProvider);
   const citationService = new CitationProxyService(deps.citationFetch);
+  const desktopService = new GithubDesktopService({
+    repoFullName: config.desktopGithubRepo,
+    githubToken: config.githubToken,
+    fetchFn: deps.desktopFetch,
+  });
   const requireAuth = createRequireAuth(authService);
 
   const app = express();
@@ -83,6 +91,7 @@ export function createApp(deps: AppDependencies = {}): {
   });
 
   app.use('/api/auth', createAuthRouter(config, authService));
+  app.use('/api/desktop', createDesktopRouter(desktopService));
   app.use('/api/projects', requireAuth, createProjectRouter(projectService));
   app.use('/api/fonts', requireAuth, createFontRouter(fontService));
   app.use('/api/citations', requireAuth, createCitationRouter(citationService));

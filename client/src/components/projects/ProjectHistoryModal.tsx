@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { History, Loader2, RotateCcw, X } from 'lucide-react';
+import * as pdfjsLib from 'pdfjs-dist';
+import { FileText, History, Loader2, RotateCcw, X } from 'lucide-react';
 import type { SnapshotDetail, SnapshotManifest } from '@shared/types';
+import { compileWithWebTypesetter } from '../../engine/webTypesetter';
 
 export interface ProjectHistoryModalProps {
   open: boolean;
@@ -10,6 +12,8 @@ export interface ProjectHistoryModalProps {
   onPreviewSnapshot: (snapshotId: string) => Promise<SnapshotDetail>;
   onRestoreSnapshot: (snapshotId: string) => Promise<void>;
 }
+
+const PDF_PREVIEW_TAB = '__rendered_pdf__';
 
 export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
   open,
@@ -25,12 +29,19 @@ export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [pdfRendering, setPdfRendering] = useState(false);
+  const [pdfMeta, setPdfMeta] = useState<{ pages: number; bytes: number } | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const pdfCanvasContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setConfirmRestore(false);
+    setPdfMeta(null);
+    setPdfError(null);
     if (snapshots.length > 0) {
       setSelectedId(snapshots[0].snapshotId);
     } else {
@@ -44,13 +55,17 @@ export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
     if (!open || !selectedId) return;
     let cancelled = false;
     setLoadingDetail(true);
+    setPdfMeta(null);
+    setPdfError(null);
     onPreviewSnapshot(selectedId)
       .then((res) => {
         if (!cancelled) {
           setDetail(res);
           const keys = Object.keys(res.files);
           if (keys.length > 0) {
-            setSelectedFile((prev) => (res.files[prev] ? prev : keys[0]));
+            setSelectedFile((prev) =>
+              prev === PDF_PREVIEW_TAB || res.files[prev] ? prev : keys[0]
+            );
           }
         }
       })
@@ -61,6 +76,82 @@ export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
       cancelled = true;
     };
   }, [open, selectedId, onPreviewSnapshot]);
+
+  // Render embedded PDF preview for selected snapshot when PDF tab is active (Synced with LaTeXaP v0.3.8.1)
+  useEffect(() => {
+    if (!open || !detail || selectedFile !== PDF_PREVIEW_TAB) return;
+    const container = pdfCanvasContainerRef.current;
+    if (!container) return;
+
+    let cancelled = false;
+    setPdfRendering(true);
+    setPdfError(null);
+    container.innerHTML = '';
+
+    (async () => {
+      try {
+        const mainTex = detail.files['main.tex'] ?? Object.values(detail.files)[0] ?? '';
+        const bibContent = detail.files['references.bib'] ?? '';
+        const compiled = await compileWithWebTypesetter({
+          mainTex,
+          bibContent,
+          files: detail.files,
+          binaryAssets: {},
+          customFonts: [],
+          fastDraftMode: true,
+        });
+        if (cancelled) return;
+        if (!compiled.pdfBytes || compiled.pdfBytes.byteLength === 0) {
+          setPdfError('Unable to generate PDF preview for this snapshot.');
+          return;
+        }
+        setPdfMeta({ pages: compiled.pageCount, bytes: compiled.pdfBytes.byteLength });
+
+        const loadingTask = pdfjsLib.getDocument({ data: compiled.pdfBytes.slice() });
+        const doc = await loadingTask.promise;
+        if (cancelled) {
+          await doc.destroy();
+          return;
+        }
+
+        const scale = 0.78;
+        const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+        for (let p = 1; p <= Math.min(doc.numPages, 8); p += 1) {
+          if (cancelled) break;
+          const page = await doc.getPage(p);
+          const cssVp = page.getViewport({ scale });
+          const renderVp = page.getViewport({ scale: scale * dpr });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(renderVp.width);
+          canvas.height = Math.ceil(renderVp.height);
+          canvas.style.width = `${Math.ceil(cssVp.width)}px`;
+          canvas.style.height = `${Math.ceil(cssVp.height)}px`;
+          canvas.style.display = 'block';
+          canvas.style.background = '#ffffff';
+          canvas.style.borderRadius = '2px';
+          canvas.style.boxShadow = 'var(--shadow-sm)';
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+          }
+          if (!cancelled && pdfCanvasContainerRef.current) {
+            pdfCanvasContainerRef.current.appendChild(canvas);
+          }
+        }
+        await doc.destroy();
+      } catch (err) {
+        if (!cancelled) {
+          setPdfError(err instanceof Error ? err.message : 'PDF snapshot preview failed.');
+        }
+      } finally {
+        if (!cancelled) setPdfRendering(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [detail, open, selectedFile]);
 
   useEffect(() => {
     if (!open) return;
@@ -106,7 +197,7 @@ export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
         aria-modal="true"
         aria-labelledby="history-modal-title"
         className="modal-dialog"
-        style={{ maxWidth: 820, height: 560 }}
+        style={{ maxWidth: 860, height: 580 }}
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -199,21 +290,68 @@ export const ProjectHistoryModal: React.FC<ProjectHistoryModalProps> = ({
                         {fileKey}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${selectedFile === PDF_PREVIEW_TAB ? 'btn-primary' : ''}`}
+                      onClick={() => setSelectedFile(PDF_PREVIEW_TAB)}
+                    >
+                      <FileText size={12} aria-hidden="true" />
+                      main.pdf Preview
+                    </button>
                   </div>
-                  {detail.diffs.find((d) => d.relativePath === selectedFile) && (
+                  {selectedFile === PDF_PREVIEW_TAB && pdfMeta ? (
                     <span className="badge badge-neutral">
-                      +{detail.diffs.find((d) => d.relativePath === selectedFile)!.additions} / -
-                      {detail.diffs.find((d) => d.relativePath === selectedFile)!.deletions} lines
+                      {pdfMeta.pages} {pdfMeta.pages === 1 ? 'page' : 'pages'} • {(pdfMeta.bytes / 1024).toFixed(1)} KB
                     </span>
+                  ) : (
+                    detail.diffs.find((d) => d.relativePath === selectedFile) && (
+                      <span className="badge badge-neutral">
+                        +{detail.diffs.find((d) => d.relativePath === selectedFile)!.additions} / -
+                        {detail.diffs.find((d) => d.relativePath === selectedFile)!.deletions} lines
+                      </span>
+                    )
                   )}
                 </div>
 
-                <pre
-                  className="code-preview"
-                  style={{ flex: 1, margin: 0, overflowY: 'auto', fontSize: 11.5 }}
-                >
-                  {detail.files[selectedFile] ?? ''}
-                </pre>
+                {selectedFile === PDF_PREVIEW_TAB ? (
+                  <div
+                    style={{
+                      flex: 1,
+                      overflowY: 'auto',
+                      background: 'var(--bg-pdf-well)',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border-subtle)',
+                      padding: 14,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 12,
+                    }}
+                  >
+                    {pdfRendering && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)' }}>
+                        <Loader2 size={15} className="spin-icon" aria-hidden="true" />
+                        <span>Rendering snapshot PDF preview...</span>
+                      </div>
+                    )}
+                    {pdfError && (
+                      <div role="alert" style={{ color: 'var(--danger-text)', fontSize: 12 }}>
+                        {pdfError}
+                      </div>
+                    )}
+                    <div
+                      ref={pdfCanvasContainerRef}
+                      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}
+                    />
+                  </div>
+                ) : (
+                  <pre
+                    className="code-preview"
+                    style={{ flex: 1, margin: 0, overflowY: 'auto', fontSize: 11.5 }}
+                  >
+                    {detail.files[selectedFile] ?? ''}
+                  </pre>
+                )}
 
                 {confirmRestore && (
                   <div

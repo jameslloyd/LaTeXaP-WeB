@@ -12,6 +12,7 @@ import type {
   AcademicDocumentStats,
   AcademicPreflightReport,
   LaTeXDiagnostic,
+  PdfZoomMode,
   ProjectSyncState,
   RubricTargetConfig,
   StorageStatusInfo,
@@ -25,6 +26,9 @@ export interface StatusBarProps {
   rubricTargets: RubricTargetConfig;
   syncState: ProjectSyncState;
   storageStatus: StorageStatusInfo | null;
+  pdfZoomMode: PdfZoomMode;
+  pdfEffectiveScale: number;
+  onChangePdfZoom: (mode: PdfZoomMode) => void;
   onToggleDiagnostics: () => void;
   onOpenPreflight: () => void;
   onOpenHistory: () => void;
@@ -38,6 +42,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   rubricTargets,
   syncState,
   storageStatus,
+  pdfZoomMode,
+  pdfEffectiveScale,
+  onChangePdfZoom,
   onToggleDiagnostics,
   onOpenPreflight,
   onOpenHistory,
@@ -75,6 +82,24 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     ? `${academicStats.pageCount}/${maxPages}p`
     : `${academicStats.pageCount}p`;
 
+  const zoomLabel =
+    pdfZoomMode === 'fit-width'
+      ? `Fit (${Math.round(pdfEffectiveScale * 100)}%)`
+      : pdfZoomMode === 'fit-page'
+        ? `Page (${Math.round(pdfEffectiveScale * 100)}%)`
+        : `${Math.round(pdfEffectiveScale * 100)}%`;
+
+  const syncLabel =
+    syncState === 'saving'
+      ? 'Saving...'
+      : syncState === 'conflict'
+        ? 'Sync Conflict'
+        : syncState === 'error'
+          ? 'Sync Error'
+          : storageStatus?.connected === false
+            ? 'Offline'
+            : 'Workspace Synced';
+
   return (
     <footer role="contentinfo" aria-label="Document status and word budgets" className="status-bar">
       <div className="status-bar__group">
@@ -99,11 +124,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <span>{warningCount} Warnings</span>
         </button>
 
-        <button
-          type="button"
-          className="status-bar__btn"
-          onClick={onOpenPreflight}
-        >
+        <button type="button" className="status-bar__btn" onClick={onOpenPreflight}>
           {preflightCount === 0 ? (
             <>
               <ShieldCheck size={12} color="var(--success-text)" aria-hidden="true" />
@@ -119,18 +140,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
 
       <div className="status-bar__group">
-        <button type="button" className="status-bar__btn" onClick={onOpenHistory} title="Open Version History">
-          {storageStatus?.storageDriver === 'b2' && syncState === 'saved' ? (
-            <>
-              <Cloud size={12} color="var(--success-text)" aria-hidden="true" />
-              <span>B2 Synced</span>
-            </>
+        <button type="button" className="status-bar__btn" onClick={onOpenHistory} title="Open Version History (Mod+Alt+H)">
+          {storageStatus?.connected === false || syncState === 'error' || syncState === 'conflict' ? (
+            <CloudOff size={12} aria-hidden="true" />
           ) : (
-            <>
-              <CloudOff size={12} aria-hidden="true" />
-              <span>{storageStatus?.storageDriver === 'b2' ? syncState : 'Local Fallback'}</span>
-            </>
+            <Cloud size={12} color="var(--success-text)" aria-hidden="true" />
           )}
+          <span>{syncLabel}</span>
         </button>
 
         <div ref={rubricContainerRef} style={{ position: 'relative' }}>
@@ -165,6 +181,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
           <RubricTargetsPopover
             open={rubricOpen}
+            placement="top"
             stats={academicStats}
             targets={rubricTargets}
             onClose={() => setRubricOpen(false)}
@@ -176,7 +193,41 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         {!rubricTargets.studentModeHideExpl3 && <span>{academicStats.expl3SymbolCount} expl3</span>}
 
-        <span style={{ color: 'var(--text-muted)' }}>Engine: Browser WASM (LaTeX3 + SyncTeX)</span>
+        {/* Microsoft Office–style PDF Zoom Stepper (Synced with LaTeXaP v0.4.0) */}
+        <div className="status-zoom-controls" role="group" aria-label="PDF preview zoom">
+          <button
+            type="button"
+            className="status-zoom-btn"
+            aria-label="Zoom out PDF"
+            title="Zoom Out PDF"
+            onClick={() =>
+              onChangePdfZoom(Number(Math.max(0.4, pdfEffectiveScale - 0.15).toFixed(2)))
+            }
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="status-zoom-label"
+            title="Click to cycle Fit Width / 100% Zoom"
+            onClick={() =>
+              onChangePdfZoom(pdfZoomMode === 'fit-width' ? 1.0 : 'fit-width')
+            }
+          >
+            {zoomLabel}
+          </button>
+          <button
+            type="button"
+            className="status-zoom-btn"
+            aria-label="Zoom in PDF"
+            title="Zoom In PDF"
+            onClick={() =>
+              onChangePdfZoom(Number(Math.min(2.5, pdfEffectiveScale + 0.15).toFixed(2)))
+            }
+          >
+            +
+          </button>
+        </div>
       </div>
     </footer>
   );

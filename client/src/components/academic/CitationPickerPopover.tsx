@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookMarked, Plus, Search, X } from 'lucide-react';
+import { BookMarked, FileCode2, Plus, Search, X } from 'lucide-react';
 import type { BibEntry, CitationCommandStyle } from '@shared/types';
 
 export interface CitationPickerPopoverProps {
@@ -13,6 +13,8 @@ export interface CitationPickerPopoverProps {
   onLookup: (identifier: string) => Promise<void>;
   onImportEntry: (entry: BibEntry) => void;
   onInsertCitation: (entry: BibEntry, style: CitationCommandStyle, pageLocator?: string) => void;
+  onOpenNewBibEntry?: () => void;
+  onOpenRawBib?: () => void;
 }
 
 export const CitationPickerPopover: React.FC<CitationPickerPopoverProps> = ({
@@ -26,6 +28,8 @@ export const CitationPickerPopover: React.FC<CitationPickerPopoverProps> = ({
   onLookup,
   onImportEntry,
   onInsertCitation,
+  onOpenNewBibEntry,
+  onOpenRawBib,
 }) => {
   const [query, setQuery] = useState('');
   const [style, setStyle] = useState<CitationCommandStyle>(selectedStyle);
@@ -180,6 +184,31 @@ export const CitationPickerPopover: React.FC<CitationPickerPopoverProps> = ({
           </>
         )}
       </div>
+
+      {(onOpenNewBibEntry || onOpenRawBib) && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            gap: 6,
+            paddingTop: 8,
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          {onOpenNewBibEntry && (
+            <button type="button" className="btn btn-sm" onClick={onOpenNewBibEntry}>
+              <Plus size={11} aria-hidden="true" />
+              New .bib Entry
+            </button>
+          )}
+          {onOpenRawBib && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenRawBib}>
+              <FileCode2 size={11} aria-hidden="true" />
+              Edit Raw .bib
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

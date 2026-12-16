@@ -1,25 +1,56 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, Sparkles, X } from 'lucide-react';
+import type { BibEntry, PdfZoomMode } from '@shared/types';
 import { WorkspaceProvider, useWorkspaceStore } from './state/useWorkspaceStore';
 import { AuthGateView } from './components/auth/AuthGateView';
-import { TopToolbar } from './components/layout/TopToolbar';
+import { DesktopHomePage } from './components/home/DesktopHomePage';
+import { RibbonToolbar } from './components/layout/RibbonToolbar';
 import { SidebarPanel, type SidebarTabId } from './components/layout/SidebarPanel';
 import { DiagnosticsDrawer, type DrawerTabId } from './components/layout/DiagnosticsDrawer';
 import { StatusBar } from './components/layout/StatusBar';
 import { LaTeXCodeEditor } from './components/editor/LaTeXCodeEditor';
 import { PDFPreviewPane } from './components/preview/PDFPreviewPane';
-import { B2ProjectManagerModal } from './components/projects/B2ProjectManagerModal';
+import { ProjectManagerModal } from './components/projects/ProjectManagerModal';
 import { ProjectHistoryModal } from './components/projects/ProjectHistoryModal';
 import { ConflictResolutionBanner } from './components/projects/ConflictResolutionBanner';
 import { PaperWizardModal } from './components/academic/PaperWizardModal';
 import { VisualToolsModal } from './components/academic/VisualToolsModal';
 import { FigureAssistantModal } from './components/academic/FigureAssistantModal';
 import { FontManagerModal } from './components/academic/FontManagerModal';
+import { BibEntryEditorModal } from './components/academic/BibEntryEditorModal';
 
-function StudioWorkspace(): React.ReactElement {
+function readInitialStudioTheme(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'dark';
+  try {
+    const saved = window.localStorage.getItem('latexap.studioTheme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
+
+function resolveRouteFromPathname(pathname: string): 'home' | 'web' {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/web' || clean.startsWith('/web/')) {
+    return 'web';
+  }
+  return 'home';
+}
+
+interface StudioWorkspaceProps {
+  studioTheme: 'light' | 'dark';
+  onToggleStudioTheme: () => void;
+  onBackToHome: () => void;
+}
+
+function StudioWorkspace({
+  studioTheme,
+  onToggleStudioTheme,
+  onBackToHome,
+}: StudioWorkspaceProps): React.ReactElement {
   const store = useWorkspaceStore();
 
-  const [studioTheme, setStudioTheme] = useState<'light' | 'dark'>('dark');
   const [viewportWidth, setViewportWidth] = useState<number>(
     typeof window !== 'undefined' ? window.innerWidth : 1440
   );
@@ -32,9 +63,13 @@ function StudioWorkspace(): React.ReactElement {
   const [splitRatio, setSplitRatio] = useState<number>(0.5);
   const [mobileView, setMobileView] = useState<'code' | 'pdf' | 'split'>('code');
 
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drawerHeight, setDrawerHeight] = useState<number>(190);
   const [drawerTab, setDrawerTab] = useState<DrawerTabId>('diagnostics');
+
+  // Shared PDF Zoom state synced between Ribbon View tab, PDFPreviewPane, and StatusBar stepper
+  const [pdfZoomMode, setPdfZoomMode] = useState<PdfZoomMode>('fit-width');
+  const [pdfEffectiveScale, setPdfEffectiveScale] = useState<number>(1.0);
 
   // Modals & Popovers
   const [projectsModalState, setProjectsModalState] = useState<{
@@ -47,12 +82,19 @@ function StudioWorkspace(): React.ReactElement {
   const [wizardState, setWizardState] = useState<{ open: boolean; templateId?: string }>({
     open: false,
   });
-  const [visualToolsOpen, setVisualToolsOpen] = useState(false);
+  const [visualToolsState, setVisualToolsState] = useState<{
+    open: boolean;
+    tab: 'math' | 'matrix' | 'table' | 'chart';
+  }>({ open: false, tab: 'math' });
   const [figureModalState, setFigureModalState] = useState<{ open: boolean; file: File | null }>({
     open: false,
     file: null,
   });
   const [fontManagerOpen, setFontManagerOpen] = useState(false);
+  const [bibEditorState, setBibEditorState] = useState<{
+    open: boolean;
+    entry: BibEntry | null;
+  }>({ open: false, entry: null });
   const [showOnboardingBanner, setShowOnboardingBanner] = useState(true);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
@@ -70,10 +112,6 @@ function StudioWorkspace(): React.ReactElement {
       lastTriggerRef.current?.focus();
     });
   };
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-studio-theme', studioTheme);
-  }, [studioTheme]);
 
   useEffect(() => {
     const onResize = () => {
@@ -96,13 +134,17 @@ function StudioWorkspace(): React.ReactElement {
 
   const handleQuickSave = useCallback(async () => {
     await store.saveProject();
-    setLiveAnnouncement('Saved project to Backblaze B2');
+    setLiveAnnouncement('Saved project to cloud workspace');
   }, [store]);
 
   const openHistoryModal = useCallback(() => {
     captureFocusTrigger();
     setHistoryModalOpen(true);
     void store.loadSnapshots();
+  }, [store]);
+
+  const handleOpenRawBib = useCallback(() => {
+    store.setActiveFilePath(store.activeProject?.bibFile || 'references.bib');
   }, [store]);
 
   const handleGoogleReauth = useCallback(() => {
@@ -131,7 +173,7 @@ function StudioWorkspace(): React.ReactElement {
     document.head.appendChild(script);
   }, [store]);
 
-  // Global Keyboard Shortcuts (docs/ux-spec.md §5.2)
+  // Global Keyboard Shortcuts
   useEffect(() => {
     if (!store.currentUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -245,7 +287,7 @@ function StudioWorkspace(): React.ReactElement {
         style={{ flexDirection: 'column', gap: 12 }}
       >
         <Loader2 size={28} className="spin-icon" color="var(--accent-text)" aria-hidden="true" />
-        <div style={{ fontWeight: 600 }}>Loading your Backblaze B2 workspace...</div>
+        <div style={{ fontWeight: 600 }}>Loading your workspace...</div>
       </main>
     );
   }
@@ -258,6 +300,7 @@ function StudioWorkspace(): React.ReactElement {
         authError={store.authError}
         onGoogleToken={store.loginWithGoogleToken}
         onDevLogin={store.loginWithDevPersona}
+        onBackToHome={onBackToHome}
       />
     );
   }
@@ -267,6 +310,8 @@ function StudioWorkspace(): React.ReactElement {
   const showCodePane = !isMobileViewport || mobileView === 'code' || mobileView === 'split';
   const showPdfPane = !isMobileViewport || mobileView === 'pdf' || mobileView === 'split';
   const preflightWarningCount = store.preflightReport.items.filter((i) => i.severity !== 'pass').length;
+  const errorCount = store.diagnostics.filter((d) => d.severity === 'Error').length;
+  const diagnosticCount = store.diagnostics.length;
 
   return (
     <div className="studio-shell">
@@ -347,17 +392,23 @@ function StudioWorkspace(): React.ReactElement {
         </div>
       )}
 
-      <TopToolbar
+      <RibbonToolbar
         user={store.currentUser}
         authConfig={store.authConfig}
         storageStatus={store.storageStatus}
         activeProject={store.activeProject}
         projectFiles={store.projectFiles}
+        activeFilePath={store.activeFilePath}
         isDirty={store.isDirty}
         syncState={store.syncState}
         compilationState={store.compilationState}
         autoCompileEnabled={store.autoCompileEnabled}
+        fastDraftMode={store.fastDraftMode}
         studioTheme={studioTheme}
+        editorTheme={store.editorTheme}
+        editorFontFamily={store.editorFontFamily}
+        editorFontSize={store.editorFontSize}
+        customFonts={store.customFonts}
         sidebarOpen={sidebarOpen}
         diagnosticsOpen={drawerOpen}
         mobileView={mobileView}
@@ -365,38 +416,85 @@ function StudioWorkspace(): React.ReactElement {
         bibSearchResults={store.bibSearchResults}
         isSearchingCitations={store.isSearchingCitations}
         selectedCitationStyle={store.selectedCitationStyle}
+        selectedBibliographyStyle={store.selectedBibliographyStyle}
+        isEmphAliased={store.isEmphAliased}
+        proseSpellCheckEnabled={store.proseSpellCheckEnabled}
+        spellingIssueCount={store.spellingIssues.length}
+        diagnosticCount={diagnosticCount}
+        errorCount={errorCount}
         preflightWarningCount={preflightWarningCount}
+        academicStats={store.academicStats}
+        rubricTargets={store.rubricTargets}
         pdfAvailable={Boolean(store.pdfBytes)}
+        pdfZoomMode={pdfZoomMode}
+        pdfEffectiveScale={pdfEffectiveScale}
         snapshotPopoverOpen={snapshotPopoverOpen}
         citationPopoverOpen={citationPopoverOpen}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        onOpenSidebarTab={(tab) => {
+          setSidebarOpen(true);
+          setSidebarTab(tab);
+        }}
         onToggleDiagnostics={() => setDrawerOpen((prev) => !prev)}
         onChangeMobileView={setMobileView}
         onOpenProjectsModal={(mode) => {
           captureFocusTrigger();
           setProjectsModalState({ open: true, mode });
         }}
+        onNewBlankDocument={store.createNewBlankDocument}
+        onApplyTemplate={store.applyTemplate}
+        onOpenLocalTexFile={store.openLocalTexFile}
         onQuickSave={handleQuickSave}
         onSetSnapshotPopoverOpen={setSnapshotPopoverOpen}
         onSaveWithMessage={async (msg) => {
           await store.saveProject(msg);
           setLiveAnnouncement(`Saved snapshot: ${msg}`);
         }}
+        onOpenHistory={openHistoryModal}
         onToggleAutoCompile={() => store.setAutoCompileEnabled(!store.autoCompileEnabled)}
+        onToggleFastDraftMode={() => store.setFastDraftMode(!store.fastDraftMode)}
         onCompileNow={store.compileNow}
         onForwardSync={() => store.triggerForwardSync()}
-        onOpenVisualTools={() => {
+        onOpenVisualTools={(tab = 'math') => {
           captureFocusTrigger();
-          setVisualToolsOpen(true);
+          setVisualToolsState({ open: true, tab });
         }}
         onSetCitationPopoverOpen={setCitationPopoverOpen}
         onSearchCitations={store.searchCitations}
         onLookupCitation={store.lookupCitationByIdentifier}
         onImportBibEntry={store.importBibEntry}
-        onInsertCitation={store.insertFormattedCitation}
+        onImportBibFile={store.importBibFile}
+        onOpenNewBibEntry={() => {
+          captureFocusTrigger();
+          setBibEditorState({ open: true, entry: null });
+        }}
+        onOpenRawBibInEditor={handleOpenRawBib}
+        onInsertCitation={(entry, style, locator) => {
+          store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
+          store.insertFormattedCitation(entry, style, locator);
+        }}
+        onOpenPaperWizard={() => {
+          captureFocusTrigger();
+          setWizardState({ open: true });
+        }}
+        onInsertSnippet={store.insertTextAtCaret}
         onOpenFontManager={() => {
           captureFocusTrigger();
           setFontManagerOpen(true);
+        }}
+        onUploadFont={store.uploadCustomFont}
+        onInsertPackage={store.insertPackage}
+        onChangeBibliographyStyle={store.applyBibliographyStyle}
+        onToggleEmphAlias={() => store.toggleEmphToTextitAlias()}
+        onChangeEditorTheme={store.setEditorTheme}
+        onChangeEditorTypography={store.setEditorTypography}
+        onToggleSpellCheck={() => store.toggleProseSpellCheck(!store.proseSpellCheckEnabled)}
+        onUpdateRubricTargets={store.updateRubricTargets}
+        onToggleStudentMode={() => {
+          void store.updateRubricTargets({
+            ...store.rubricTargets,
+            studentModeHideExpl3: !store.rubricTargets.studentModeHideExpl3,
+          });
         }}
         onOpenFigureAssistant={() => {
           captureFocusTrigger();
@@ -408,7 +506,10 @@ function StudioWorkspace(): React.ReactElement {
           setDrawerOpen(true);
           setDrawerTab('preflight');
         }}
-        onToggleStudioTheme={() => setStudioTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onSelectEditorFile={store.setActiveFilePath}
+        onChangePdfZoom={setPdfZoomMode}
+        onToggleStudioTheme={onToggleStudioTheme}
+        onBackToHome={onBackToHome}
         onSwitchDevUser={store.loginWithDevPersona}
         onLogout={store.logout}
       />
@@ -432,6 +533,13 @@ function StudioWorkspace(): React.ReactElement {
               isSearchingCitations={store.isSearchingCitations}
               selectedBibliographyStyle={store.selectedBibliographyStyle}
               studentModeHideExpl3={store.rubricTargets.studentModeHideExpl3}
+              editorTheme={store.editorTheme}
+              editorFontFamily={store.editorFontFamily}
+              editorFontSize={store.editorFontSize}
+              isEmphAliased={store.isEmphAliased}
+              onChangeEditorTheme={store.setEditorTheme}
+              onChangeEditorTypography={store.setEditorTypography}
+              onToggleEmphAlias={() => store.toggleEmphToTextitAlias()}
               onSelectTab={setSidebarTab}
               onSwitchProject={store.switchProject}
               onSaveAndSwitchProject={async (slug) => {
@@ -448,6 +556,7 @@ function StudioWorkspace(): React.ReactElement {
               }}
               onOpenHistoryModal={openHistoryModal}
               onSelectOutlineItem={(line) => {
+                store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
                 store.jumpToSourceLine(line);
                 store.triggerForwardSync(line);
               }}
@@ -463,7 +572,20 @@ function StudioWorkspace(): React.ReactElement {
               onLookupIdentifier={store.lookupCitationByIdentifier}
               onImportBibEntry={store.importBibEntry}
               onImportBibFile={store.importBibFile}
-              onInsertCitation={store.insertFormattedCitation}
+              onOpenNewBibEntry={() => {
+                captureFocusTrigger();
+                setBibEditorState({ open: true, entry: null });
+              }}
+              onEditBibEntry={(entry) => {
+                captureFocusTrigger();
+                setBibEditorState({ open: true, entry });
+              }}
+              onDeleteBibEntry={store.deleteBibEntry}
+              onOpenRawBibInEditor={handleOpenRawBib}
+              onInsertCitation={(entry, style, locator) => {
+                store.setActiveFilePath(store.activeProject?.mainTexFile || 'main.tex');
+                store.insertFormattedCitation(entry, style, locator);
+              }}
               onInsertText={store.insertTextAtCaret}
               onApplyTemplate={store.applyTemplate}
               onOpenWizard={(tplId) => {
@@ -495,10 +617,10 @@ function StudioWorkspace(): React.ReactElement {
                 activeFilePath={store.activeFilePath}
                 projectFiles={store.projectFiles}
                 sourceText={store.sourceText}
+                isDirty={store.isDirty}
                 editorTheme={store.editorTheme}
                 editorFontFamily={store.editorFontFamily}
                 editorFontSize={store.editorFontSize}
-                customFonts={store.customFonts}
                 diagnostics={store.diagnostics}
                 demystifiedDiagnostics={store.demystifiedDiagnostics}
                 bibEntries={store.bibEntries}
@@ -511,9 +633,6 @@ function StudioWorkspace(): React.ReactElement {
                 onChangeFile={store.setActiveFilePath}
                 onCursorLineChange={store.setCursorLine}
                 onConsumePendingInsertion={store.consumePendingInsertion}
-                onChangeTheme={store.setEditorTheme}
-                onChangeTypography={store.setEditorTypography}
-                onToggleSpellCheck={store.toggleProseSpellCheck}
                 onApplySpellingSuggestion={store.applySpellingSuggestion}
                 onIgnoreSpellingWord={store.ignoreSpellingWord}
                 onApplyFix={(diag) => {
@@ -550,10 +669,12 @@ function StudioWorkspace(): React.ReactElement {
               <PDFPreviewPane
                 pdfBytes={store.pdfBytes}
                 compilationState={store.compilationState}
-                autoCompileEnabled={store.autoCompileEnabled}
+                fastDraftMode={store.fastDraftMode}
+                zoomMode={pdfZoomMode}
                 forwardSyncBox={store.forwardSyncBox}
+                onChangeZoomMode={setPdfZoomMode}
+                onEffectiveScaleChange={setPdfEffectiveScale}
                 onBackwardSync={store.triggerBackwardSync}
-                onExportPDF={store.exportCompiledPDF}
                 onCompileNow={store.compileNow}
               />
             </section>
@@ -601,6 +722,9 @@ function StudioWorkspace(): React.ReactElement {
         rubricTargets={store.rubricTargets}
         syncState={store.syncState}
         storageStatus={store.storageStatus}
+        pdfZoomMode={pdfZoomMode}
+        pdfEffectiveScale={pdfEffectiveScale}
+        onChangePdfZoom={setPdfZoomMode}
         onToggleDiagnostics={() => setDrawerOpen((prev) => !prev)}
         onOpenPreflight={() => {
           setDrawerOpen(true);
@@ -611,7 +735,7 @@ function StudioWorkspace(): React.ReactElement {
       />
 
       {/* Modals */}
-      <B2ProjectManagerModal
+      <ProjectManagerModal
         open={projectsModalState.open}
         initialMode={projectsModalState.mode}
         projects={store.projects}
@@ -660,9 +784,10 @@ function StudioWorkspace(): React.ReactElement {
       />
 
       <VisualToolsModal
-        open={visualToolsOpen}
+        open={visualToolsState.open}
+        initialTab={visualToolsState.tab}
         onClose={() => {
-          setVisualToolsOpen(false);
+          setVisualToolsState((prev) => ({ ...prev, open: false }));
           restoreFocusTrigger();
         }}
         onInsertMath={(tex) => store.insertTextAtCaret(tex, 0)}
@@ -692,14 +817,88 @@ function StudioWorkspace(): React.ReactElement {
         onDeleteFont={store.deleteCustomFont}
         onApplyFontToDocument={store.applyFontToDocument}
       />
+
+      <BibEntryEditorModal
+        open={bibEditorState.open}
+        editingEntry={bibEditorState.entry}
+        existingKeys={store.bibEntries.map((e) => e.citeKey)}
+        onClose={() => {
+          setBibEditorState({ open: false, entry: null });
+          restoreFocusTrigger();
+        }}
+        onSaveEntry={(entry, originalKey) => store.saveBibEntry(entry, originalKey)}
+        onDeleteEntry={store.deleteBibEntry}
+        onOpenRawBib={handleOpenRawBib}
+      />
     </div>
   );
 }
 
 export function App(): React.ReactElement {
+  const [studioTheme, setStudioTheme] = useState<'light' | 'dark'>(readInitialStudioTheme);
+  const [activeRoute, setActiveRoute] = useState<'home' | 'web'>(() =>
+    typeof window !== 'undefined' ? resolveRouteFromPathname(window.location.pathname) : 'home'
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-studio-theme', studioTheme);
+    try {
+      window.localStorage.setItem('latexap.studioTheme', studioTheme);
+    } catch {
+      // ignore
+    }
+  }, [studioTheme]);
+
+  useEffect(() => {
+    document.title =
+      activeRoute === 'web'
+        ? 'LaTeXaP-WeB — Online LaTeX3 Studio'
+        : 'LaTeXaP — Modern Desktop & Web LaTeX3 Studio';
+  }, [activeRoute]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveRoute(resolveRouteFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateToWeb = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/web') {
+      window.history.pushState({}, '', '/web');
+    }
+    setActiveRoute('web');
+  }, []);
+
+  const navigateToHome = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+    setActiveRoute('home');
+  }, []);
+
+  const toggleStudioTheme = useCallback(() => {
+    setStudioTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  if (activeRoute === 'home') {
+    return (
+      <DesktopHomePage
+        studioTheme={studioTheme}
+        onToggleStudioTheme={toggleStudioTheme}
+        onOpenWebApp={navigateToWeb}
+      />
+    );
+  }
+
   return (
     <WorkspaceProvider>
-      <StudioWorkspace />
+      <StudioWorkspace
+        studioTheme={studioTheme}
+        onToggleStudioTheme={toggleStudioTheme}
+        onBackToHome={navigateToHome}
+      />
     </WorkspaceProvider>
   );
 }

@@ -6,6 +6,7 @@ import type {
   CitationSearchResponse,
   CreateProjectInput,
   CreateProjectResponse,
+  DesktopOverviewResponse,
   DevLoginRequest,
   DuplicateProjectRequest,
   FontResponse,
@@ -116,7 +117,7 @@ export const apiClient = {
     });
   },
 
-  // Projects & B2 Storage
+  // Projects & Cloud Storage
   listProjects(): Promise<ListProjectsResponse> {
     return requestJson<ListProjectsResponse>('/api/projects');
   },
@@ -268,5 +269,11 @@ export const apiClient = {
   lookupCitation(identifier: string): Promise<CitationLookupResponse> {
     const params = new URLSearchParams({ identifier });
     return requestJson<CitationLookupResponse>(`/api/citations/lookup?${params.toString()}`);
+  },
+
+  // Desktop App Home (GitHub Releases + README.md)
+  getDesktopOverview(refresh = false): Promise<DesktopOverviewResponse> {
+    const suffix = refresh ? '?refresh=1' : '';
+    return requestJson<DesktopOverviewResponse>(`/api/desktop/overview${suffix}`);
   },
 };

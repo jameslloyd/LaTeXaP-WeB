@@ -1559,7 +1559,7 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
         const slotX = marginX + idx * (slotW + 12);
         let embedded = false;
 
-        if (rawBytes && assetPath) {
+        if (!payload.fastDraftMode && rawBytes && assetPath) {
           try {
             const lower = assetPath.toLowerCase();
             const image = lower.endsWith('.png')
@@ -1594,7 +1594,8 @@ export async function compileWithWebTypesetter(payload: CompilerPayload): Promis
             borderColor: rgb(0.75, 0.79, 0.85),
             borderWidth: 0.8,
           });
-          const labelTxt = assetPath ? `Figure Asset: ${assetPath}` : 'TikZ / Vector Figure';
+          const prefix = payload.fastDraftMode ? '[DRAFT] ' : '';
+          const labelTxt = assetPath ? `${prefix}Figure Asset: ${assetPath}` : `${prefix}TikZ / Vector Figure`;
           drawTextLine(labelTxt, block.line, slotX + 12, 9.5, italicFont, rgb(0.4, 0.45, 0.55));
         }
       }

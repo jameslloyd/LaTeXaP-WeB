@@ -10,6 +10,7 @@ export interface CompilerPayload {
     familyName: string;
     bytes: Uint8Array;
   }>;
+  fastDraftMode?: boolean;
   wasmTexUrl?: string;
 }
 

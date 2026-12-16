@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, FileText, Loader2, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, FileText, Loader2, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
 import type { AuthConfig } from '@shared/types';
 
 declare global {
@@ -28,6 +28,7 @@ export interface AuthGateViewProps {
   authError: string | null;
   onGoogleToken: (idToken: string) => Promise<void>;
   onDevLogin: (email: string, name?: string) => Promise<void>;
+  onBackToHome?: () => void;
 }
 
 const DEMO_PERSONAS = [
@@ -41,6 +42,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
   authError,
   onGoogleToken,
   onDevLogin,
+  onBackToHome,
 }) => {
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const [showCustomDev, setShowCustomDev] = useState(false);
@@ -110,6 +112,23 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
   return (
     <main className="auth-gate" aria-label="Sign in to LaTeXaP-WeB">
       <section className="auth-card" aria-labelledby="auth-gate-title">
+        {onBackToHome && (
+          <div style={{ marginBottom: 14 }}>
+            <a
+              href="/"
+              className="btn btn-ghost btn-sm"
+              style={{ paddingLeft: 4, textDecoration: 'none' }}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onBackToHome();
+              }}
+            >
+              <ArrowLeft size={13} aria-hidden="true" />
+              Back to LaTeXaP Desktop Home
+            </a>
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
           <div
             className="toolbar-brand__mark"
@@ -148,10 +167,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
           </li>
           <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ShieldCheck size={15} color="var(--success-text)" aria-hidden="true" />
-            <span>
-              Multi-project cloud workspaces in{' '}
-              {authConfig?.storageDriver === 'b2' ? 'Backblaze B2' : 'Backblaze B2 (Local Fallback)'}
-            </span>
+            <span>Multi-project cloud workspaces with automatic version snapshots</span>
           </li>
           <li style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FileText size={15} color="var(--warning-text)" aria-hidden="true" />

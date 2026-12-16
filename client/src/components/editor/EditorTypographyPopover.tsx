@@ -6,6 +6,8 @@ export interface EditorTypographyPopoverProps {
   fontFamily: string;
   fontSize: number;
   customFonts: CustomFontRecord[];
+  align?: 'left' | 'right';
+  variant?: 'compact' | 'ribbon';
   onChange: (family: string, size: number) => void;
 }
 
@@ -20,6 +22,8 @@ export const EditorTypographyPopover: React.FC<EditorTypographyPopoverProps> = (
   fontFamily,
   fontSize,
   customFonts,
+  align = 'left',
+  variant = 'compact',
   onChange,
 }) => {
   const [open, setOpen] = useState(false);
@@ -60,15 +64,15 @@ export const EditorTypographyPopover: React.FC<EditorTypographyPopoverProps> = (
       <button
         ref={triggerRef}
         type="button"
-        className="btn btn-sm"
+        className={variant === 'ribbon' ? `ribbon-btn ${open ? 'ribbon-btn-active' : ''}` : 'btn btn-sm'}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Editor typography: ${activeLabel} ${fontSize}pt`}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <Type size={12} aria-hidden="true" />
+        <Type size={variant === 'ribbon' ? 16 : 12} aria-hidden="true" />
         <span>
-          {activeLabel} {fontSize}pt
+          {variant === 'ribbon' ? `${fontSize}pt Font` : `${activeLabel} ${fontSize}pt`}
         </span>
       </button>
 
@@ -77,7 +81,7 @@ export const EditorTypographyPopover: React.FC<EditorTypographyPopoverProps> = (
           role="dialog"
           aria-modal="false"
           aria-label="Editor typography settings"
-          className="popover-panel"
+          className={`popover-panel ${align === 'left' ? 'popover-panel--left' : ''}`}
           style={{ width: 260 }}
         >
           <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 10 }}>Editor Typography</div>

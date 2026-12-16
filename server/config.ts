@@ -16,6 +16,8 @@ export interface ServerConfig {
   b2KeyId: string | null;
   b2ApplicationKey: string | null;
   storageLocalDir: string;
+  desktopGithubRepo: string;
+  githubToken: string | null;
 }
 
 let cachedDevJwtSecret: string | null = null;
@@ -74,6 +76,12 @@ export function loadConfig(): ServerConfig {
       '.data/b2-local-storage'
   );
 
+  const rawRepo = process.env.DESKTOP_GITHUB_REPO?.trim() || 'jameslloyd/LaTeXaP';
+  const desktopGithubRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rawRepo)
+    ? rawRepo
+    : 'jameslloyd/LaTeXaP';
+  const githubToken = process.env.GITHUB_TOKEN?.trim() || null;
+
   return {
     port,
     nodeEnv,
@@ -88,5 +96,7 @@ export function loadConfig(): ServerConfig {
     b2KeyId,
     b2ApplicationKey,
     storageLocalDir,
+    desktopGithubRepo,
+    githubToken,
   };
 }

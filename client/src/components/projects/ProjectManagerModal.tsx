@@ -1,8 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Cloud, CloudOff, Copy, Edit3, FolderPlus, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  Copy,
+  Edit3,
+  FolderPlus,
+  Loader2,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { AcademicProjectDescriptor, CreateProjectInput, StorageStatusInfo } from '@shared/types';
 
-export interface B2ProjectManagerModalProps {
+export interface ProjectManagerModalProps {
   open: boolean;
   initialMode?: 'projects' | 'storage' | 'create';
   projects: AcademicProjectDescriptor[];
@@ -30,7 +41,7 @@ function slugify(input: string): string {
     .slice(0, 64);
 }
 
-export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
+export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   open,
   initialMode = 'projects',
   projects,
@@ -52,7 +63,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
   const [slugEdited, setSlugEdited] = useState(false);
-  const [startPoint, setStartPoint] = useState<'wizard' | 'blank' | 'duplicate'>('blank');
+  const [startPoint, setStartPoint] = useState<'wizard' | 'minimal' | 'latex3' | 'duplicate'>('minimal');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -70,6 +81,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
     if (!open) return;
     setTab(initialMode);
     setError(null);
+    setTestResult(null);
     setPendingSwitchSlug(null);
     setPendingDelete(null);
     setRenamingSlug(null);
@@ -140,10 +152,16 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
     setBusy(true);
     setError(null);
     try {
+      const templateId =
+        startPoint === 'duplicate'
+          ? activeProject?.templateId
+          : startPoint === 'minimal'
+            ? 'minimal-blank'
+            : 'expl3-showcase';
       await onCreateProject({
         displayName: newName.trim(),
         slug: effectiveSlug,
-        templateId: startPoint === 'duplicate' ? activeProject?.templateId : 'expl3-showcase',
+        templateId,
       });
       setNewName('');
       setNewSlug('');
@@ -179,28 +197,30 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
     }
   };
 
+  const isCloudConnected = Boolean(storageStatus?.connected && storageStatus?.storageDriver !== 'local');
+
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="b2-modal-title"
+        aria-labelledby="workspace-modal-title"
         className="modal-dialog"
         style={{ maxWidth: 620 }}
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cloud size={18} color="var(--accent-text)" aria-hidden="true" />
-            <h2 id="b2-modal-title" className="modal-title">
-              Backblaze B2 Cloud Projects &amp; Storage
+            <h2 id="workspace-modal-title" className="modal-title">
+              Cloud Projects &amp; Workspace Storage
             </h2>
           </div>
           <button
             ref={closeBtnRef}
             type="button"
             className="btn btn-icon btn-ghost"
-            aria-label="Close Backblaze B2 project manager"
+            aria-label="Close project manager"
             onClick={onClose}
           >
             <X size={16} aria-hidden="true" />
@@ -223,7 +243,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
             [
               { id: 'projects', label: `My Projects (${projects.length})` },
               { id: 'create', label: 'New Project' },
-              { id: 'storage', label: 'B2 Connection & Status' },
+              { id: 'storage', label: 'Sync & Workspace Status' },
             ] as const
           ).map((t, idx, arr) => {
             const selected = tab === t.id;
@@ -322,7 +342,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
               style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-bg)', marginBottom: 12 }}
             >
               <div style={{ fontWeight: 600, marginBottom: 8 }}>
-                Delete &ldquo;{pendingDelete.displayName}&rdquo;? This removes all files and snapshots from your B2 workspace.
+                Delete &ldquo;{pendingDelete.displayName}&rdquo;? This removes all files and version snapshots from your workspace.
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
@@ -466,7 +486,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
 
               <div>
                 <label htmlFor="new-project-slug" style={{ display: 'block', fontWeight: 600, marginBottom: 4 }}>
-                  Cloud Workspace Slug
+                  Project Identifier (Slug)
                 </label>
                 <input
                   id="new-project-slug"
@@ -479,9 +499,6 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                     setNewSlug(e.target.value);
                   }}
                 />
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-                  Namespace: <code>{storageStatus?.userPrefix ?? 'users/<userId>/'}{effectiveSlug || '...'}/</code>
-                </div>
                 {slugConflict && (
                   <div className="field-error" role="alert">
                     A project with this slug already exists.
@@ -496,6 +513,15 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                     <input
                       type="radio"
                       name="startPoint"
+                      checked={startPoint === 'minimal'}
+                      onChange={() => setStartPoint('minimal')}
+                    />
+                    <span>Minimal Blank Document</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="radio"
+                      name="startPoint"
                       checked={startPoint === 'wizard'}
                       onChange={() => setStartPoint('wizard')}
                     />
@@ -505,8 +531,8 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                     <input
                       type="radio"
                       name="startPoint"
-                      checked={startPoint === 'blank'}
-                      onChange={() => setStartPoint('blank')}
+                      checked={startPoint === 'latex3'}
+                      onChange={() => setStartPoint('latex3')}
                     />
                     <span>LaTeX3 (expl3 + xparse) Starter Document</span>
                   </label>
@@ -528,7 +554,7 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={busy || slugConflict}>
                   {busy ? <Loader2 size={14} className="spin-icon" aria-hidden="true" /> : null}
-                  Create Project in B2
+                  Create Project
                 </button>
               </div>
             </form>
@@ -538,31 +564,34 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="studio-card" style={{ marginTop: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                  <strong>Storage Driver</strong>
-                  {storageStatus?.storageDriver === 'b2' ? (
+                  <strong>Workspace Persistence</strong>
+                  {isCloudConnected ? (
                     <span className="badge badge-success">
                       <CheckCircle2 size={12} aria-hidden="true" />
-                      Connected to Backblaze B2
+                      Cloud Sync Active
+                    </span>
+                  ) : storageStatus?.connected ? (
+                    <span className="badge badge-info">
+                      <Cloud size={12} aria-hidden="true" />
+                      Server Workspace Ready
                     </span>
                   ) : (
                     <span className="badge badge-warning">
                       <CloudOff size={12} aria-hidden="true" />
-                      Local Filesystem Fallback
+                      Sync Unavailable
                     </span>
                   )}
                 </div>
-                {storageStatus?.storageDriver !== 'b2' && (
-                  <p style={{ margin: '0 0 8px 0', fontSize: 12, color: 'var(--text-muted)' }}>
-                    Backblaze B2 environment variables are not configured on the server. Projects and snapshots are persisted safely on the server filesystem under your isolated user namespace.
-                  </p>
-                )}
+                <p style={{ margin: '0 0 10px 0', fontSize: 12, color: 'var(--text-muted)' }}>
+                  Your projects, figures, custom fonts, and version history snapshots are automatically isolated and persisted under your account.
+                </p>
                 <dl style={{ margin: 0, display: 'grid', gridTemplateColumns: '140px 1fr', gap: '6px 10px', fontSize: 12 }}>
-                  <dt style={{ color: 'var(--text-muted)' }}>Bucket Name</dt>
-                  <dd style={{ margin: 0 }}><code>{storageStatus?.bucketName ?? 'local-fallback-store'}</code></dd>
-                  <dt style={{ color: 'var(--text-muted)' }}>Endpoint Region</dt>
-                  <dd style={{ margin: 0 }}><code>{storageStatus?.endpointRegion ?? 'local-fs'}</code></dd>
-                  <dt style={{ color: 'var(--text-muted)' }}>User Prefix</dt>
-                  <dd style={{ margin: 0 }}><code>{storageStatus?.userPrefix ?? 'users/<userId>/'}</code></dd>
+                  <dt style={{ color: 'var(--text-muted)' }}>Workspace Mode</dt>
+                  <dd style={{ margin: 0 }}>
+                    {isCloudConnected ? 'Cloud Sync' : 'Server Workspace'}
+                  </dd>
+                  <dt style={{ color: 'var(--text-muted)' }}>Total Projects</dt>
+                  <dd style={{ margin: 0 }}>{projects.length}</dd>
                   <dt style={{ color: 'var(--text-muted)' }}>Active Project</dt>
                   <dd style={{ margin: 0 }}>
                     {activeProject ? `${activeProject.displayName} (v${activeProject.version})` : 'None'}
@@ -583,17 +612,20 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
-                    const status = await onTestStorage();
-                    setTestResult(
-                      status.connected
-                        ? `Connected (${status.storageDriver}) • ${status.latencyMs ?? 1} ms`
-                        : status.errorMessage ?? 'Connection check failed'
-                    );
-                    setBusy(false);
+                    try {
+                      const status = await onTestStorage();
+                      setTestResult(
+                        status.connected
+                          ? `Workspace storage connected • ${status.latencyMs ?? 1} ms`
+                          : status.errorMessage ?? 'Connection check failed'
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
-                  Test B2 Connection
+                  Check Connection
                 </button>
                 <button
                   type="button"
@@ -601,9 +633,12 @@ export const B2ProjectManagerModal: React.FC<B2ProjectManagerModalProps> = ({
                   disabled={busy || !activeProject}
                   onClick={async () => {
                     setBusy(true);
-                    await onSyncNow();
-                    setBusy(false);
-                    setTestResult('Project synced to storage.');
+                    try {
+                      await onSyncNow();
+                      setTestResult('Project synced to your workspace.');
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
                   Sync Now

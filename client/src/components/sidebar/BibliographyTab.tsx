@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BookOpen, Loader2, Plus, Search, Upload } from 'lucide-react';
+import { BookOpen, Edit3, FileCode2, Loader2, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type { BibEntry, BibliographyStylePreset, CitationCommandStyle } from '@shared/types';
 
 const BIB_STYLES: Array<{ id: BibliographyStylePreset; label: string }> = [
@@ -26,6 +26,10 @@ export interface BibliographyTabProps {
   onImportBibFile: (file: File) => Promise<void>;
   onInsertCitation: (entry: BibEntry, style: CitationCommandStyle, pageLocator?: string) => void;
   onInsertText: (text: string, backtrackOffset?: number) => void;
+  onOpenNewBibEntry: () => void;
+  onEditBibEntry: (entry: BibEntry) => void;
+  onDeleteBibEntry: (citeKey: string) => void;
+  onOpenRawBibInEditor: () => void;
 }
 
 export const BibliographyTab: React.FC<BibliographyTabProps> = ({
@@ -41,6 +45,10 @@ export const BibliographyTab: React.FC<BibliographyTabProps> = ({
   onImportBibFile,
   onInsertCitation,
   onInsertText,
+  onOpenNewBibEntry,
+  onEditBibEntry,
+  onDeleteBibEntry,
+  onOpenRawBibInEditor,
 }) => {
   const bibFileRef = useRef<HTMLInputElement | null>(null);
   const [searchInput, setSearchInput] = useState('');
@@ -123,14 +131,22 @@ export const BibliographyTab: React.FC<BibliographyTabProps> = ({
         }
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 4 }}>
         <h2 className="sidebar-section-heading" style={{ margin: 0 }}>
-          Bibliography &amp; Citations
+          Bibliography
         </h2>
-        <button type="button" className="btn btn-sm" onClick={() => bibFileRef.current?.click()}>
-          <Upload size={11} aria-hidden="true" />
-          Import .bib
-        </button>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onOpenNewBibEntry} title="Add structured BibTeX entry">
+            <Plus size={11} aria-hidden="true" />
+            Add
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => bibFileRef.current?.click()} title="Import .bib file">
+            <Upload size={11} aria-hidden="true" />
+          </button>
+          <button type="button" className="btn btn-sm" onClick={onOpenRawBibInEditor} title="Open raw references.bib in editor">
+            <FileCode2 size={11} aria-hidden="true" />
+          </button>
+        </div>
         <input
           ref={bibFileRef}
           type="file"
@@ -286,11 +302,33 @@ export const BibliographyTab: React.FC<BibliographyTabProps> = ({
                   <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, fontWeight: 700 }}>
                     {entry.citeKey}
                   </code>
-                  {!cited && (
-                    <span className="badge badge-warning" style={{ fontSize: 10 }}>
-                      Uncited
-                    </span>
-                  )}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {!cited && (
+                      <span className="badge badge-warning" style={{ fontSize: 10 }}>
+                        Uncited
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-ghost btn-sm"
+                      style={{ width: 22, height: 22 }}
+                      aria-label={`Edit ${entry.citeKey}`}
+                      title="Edit entry"
+                      onClick={() => onEditBibEntry(entry)}
+                    >
+                      <Edit3 size={11} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-ghost btn-sm"
+                      style={{ width: 22, height: 22 }}
+                      aria-label={`Delete ${entry.citeKey}`}
+                      title="Delete entry"
+                      onClick={() => onDeleteBibEntry(entry.citeKey)}
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
                 <div style={{ fontSize: 12, fontWeight: 500, marginTop: 3 }}>{entry.title}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 6px 0' }}>
